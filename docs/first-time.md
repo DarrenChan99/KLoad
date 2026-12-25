@@ -54,6 +54,7 @@ adb install -r saved.apk
 **A class that kills the app as it loads**
 
 ```java
+import com.acmerobotics.dashboard.config.Config;
 
 @Config
 public class Crash {
