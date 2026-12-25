@@ -1,0 +1,79 @@
+# First time on a hub
+
+A person does this, with the robot on blocks. Stop at the first surprise.
+
+> [!IMPORTANT]
+> **A person does this, with the robot on blocks and the Driver Station in hand.** Keep clear of arms and lifts. Stop at the first surprise and write down what you saw.
+
+You need the robot, the Driver Station, one laptop with K Load [installed](install.md), and a way to reach the hub: USB, or its Wi-Fi.
+
+**Only over Wi-Fi: connect adb first**
+
+```bash
+adb connect 192.168.43.1:5555
+```
+
+This lets the laptop talk to the hub without a cable.
+
+## The basics
+
+1. Do a full install. Then fetch the robot's log with the command below. It should say `running the installed app`, with no `K Load is off`.
+2. Change some telemetry text and run `./gradlew kload`. Start the OpMode and look for the new text. Restart the robot and look for the hot code warning on the Driver Station.
+3. Restart the robot from the Driver Station. The new text should still be there. Power it off and on, and look again.
+4. Add a new OpMode, send it, and find it on the Driver Station. Delete it, send again, and check it is gone.
+
+**Fetch the robot's log without sending code**
+
+```bash
+./gradlew kloadLog
+```
+
+It prints where the log file is. Open that file.
+
+## When things go wrong
+
+5. Start an OpMode and send code. It should say `unchecked` and not swap while the OpMode runs. Wait for the command to end with a failed build ([that is expected](messages.md)), then stop the OpMode.
+6. Turn off the laptop's Wi-Fi in the middle of a send, then check the robot, also after a restart. Old text or new text is fine, because the upload may have finished. A mix, or an app that won't start, is a fault.
+7. Pull the robot's power in the middle of a send. Check the same way.
+8. Send a change, then press Run in Android Studio without changing anything. The new text should be gone, with no hot code warning.
+
+Then try the very same app file twice. Save the APK and install it, send a change, and install the same file again.
+
+**Install a saved APK again**
+
+```bash
+adb install -r saved.apk
+```
+
+`-r` replaces the installed app. The new text should be gone after the second install.
+
+## Code that crashes
+
+9. Send this class, then take it out again.
+
+**A class that kills the app as it loads**
+
+```java
+
+@Config
+public class Crash {
+    public static int x = 1;
+    static { System.exit(1); }
+}
+```
+
+`System.exit` stops the app. After two starts it should be on the older code. If the app doesn't come back by itself, restart the robot, twice if needed. This needs FTC Dashboard in your project.
+
+**Delete `Crash` before any normal install.** Installed, it stops the app at every start and K Load can't undo that. If it happens, delete the class and press Run again.
+
+## Last
+
+10. If you use FTC Dashboard, change a value there after a send, and check the robot uses it.
+11. Send 20 times in a row and watch for the robot getting slower.
+12. Send us the files in `kload-logs/`. Read them first: they hold class names and error messages from your code.
+
+[Open an issue](https://github.com/DarrenChan99/KLoad/issues) with what you saw.
+
+---
+
+Tested on: Nobody has done these steps. They say what the code should do.

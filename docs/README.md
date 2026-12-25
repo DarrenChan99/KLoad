@@ -1,0 +1,43 @@
+# What K Load can and can't do
+
+It sends new team code to the robot without a full install. It goes back only if the new code stops the app from running.
+
+> [!IMPORTANT]
+> **K Load has never run on a real hub.** It was tested on a laptop only. First try it **on blocks, with a person present**, and not before a match.
+
+A full install sends the whole app. K Load sends only your team's code, and the robot swaps it in between OpModes. This is called **hot loading**.
+
+**Send your code**
+
+```bash
+./gradlew kload
+```
+
+It compiles, sends, and waits for the robot to answer.
+
+## What it can change
+
+Java and Kotlin classes in `org.firstinspires.ftc.teamcode`: your OpModes, subsystems and constants. FTC Dashboard's `@Config` values follow the new code.
+
+## What it can't change
+
+Libraries, `FtcRobotController`, hardware drivers, assets, `res`, the manifest, and code outside your team's package. K Load refuses and you do a normal install.
+
+It does **not** warn about methods marked `@OnCreate`, `@OnCreateEventLoop` or `@OpModeRegistrar`. Those keep running from the last full install.
+
+A send also restarts every `static` field from the code, such as a pose carried from autonomous to TeleOp.
+
+## What protects you, and what doesn't
+
+- Code never swaps while an OpMode runs. Waiting code swaps when it stops, so **the next Init runs it**.
+- New code is on trial for 10 seconds. If the app dies twice in that time, the robot goes back.
+- **The trial does not run your OpModes.** Code that drives wrong, throws inside an OpMode or kills the app later is kept.
+- K Load only loads code signed with a key you put in the app. But anyone who can use `adb` on the robot's Wi-Fi can install a whole app, so change the Wi-Fi password.
+
+## Next
+
+[Install K Load](install.md).
+
+---
+
+Tested on: A laptop with a pretend robot. Never a Control Hub.

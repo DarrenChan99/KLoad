@@ -1,0 +1,65 @@
+# Install K Load
+
+One line in Gradle and one normal install.
+
+> [!IMPORTANT]
+> K Load has never run on a hub. Read [what it can do](README.md), then do the [first run](first-time.md) with the robot on blocks.
+
+## 1. Get KLoad
+
+**In your robot project's folder (the one with gradlew)**
+
+```bash
+git clone https://github.com/DarrenChan99/KLoad
+```
+
+Then add the line `KLoad/` to your project's `.gitignore`. Every laptop that builds the app needs this clone.
+
+**Check your copy has the fixes**
+
+```bash
+ls KLoad
+```
+
+**If the list shows `open-problems`, stop here.** That older K Load has known faults, such as old code winning over a normal install.
+
+## 2. Add it to Gradle
+
+**Bottom of TeamCode/build.gradle**
+
+```groovy
+apply from: '../KLoad/kload.gradle'
+```
+
+Change the path if you cloned KLoad somewhere else. Keep `org.gradle.configuration-cache` off in `gradle.properties`: with it on, even a normal build fails.
+
+## 3. Do one normal install
+
+Press Run in Android Studio. The build makes a key for this laptop and adds its public half to `TeamCode/src/main/assets/kload.keys`. You type nothing.
+
+The key proves to the robot that code came from your team. The private half stays in `~/.kload`. Never share or commit it.
+
+## 4. Commit the list
+
+Commit `kload.keys` and the small `.gitattributes` file next to it. They hold only public halves.
+
+Do the same on each new laptop: pull, press Run once, commit. From now on, `./gradlew kload` sends your code.
+
+## Moving from Sloth
+
+Only one of the two can be installed. In `TeamCode/build.gradle`:
+
+- Delete the `buildscript` block with `dev.frozenmilk:Load`.
+- Delete `apply plugin: 'dev.frozenmilk.sinister.sloth.load'`.
+- Delete `dev.frozenmilk.sinister:Sloth`.
+- Change `com.acmerobotics.slothboard:dashboard` to the normal `com.acmerobotics.dashboard:dashboard:0.5.1`.
+
+Then follow the steps above.
+
+## Next
+
+[First time on a hub](first-time.md).
+
+---
+
+Tested on: The Gradle file built a small FTC app and a real project on a laptop. Nothing was installed on a hub.

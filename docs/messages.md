@@ -1,0 +1,69 @@
+# What each message means
+
+Only "Running on the robot" tells you which code runs. Treat every other message as "the new code may run".
+
+> [!IMPORTANT]
+> **Only `Running on the robot` means you know which code runs.** After any other message, the new code may run. Look at the robot before you drive.
+
+Any result other than "Running" makes Gradle say the build failed. That doesn't mean nothing was sent.
+
+## It worked
+
+**`Running on the robot: ...`** The robot said so itself, for exactly the code you sent. It stayed up for 10 seconds.
+
+## It is on the robot, waiting
+
+**`Treat your new code as RUNNING. ... it was still waiting when the robot last answered.`** An OpMode was running. The new code may start when it stops, or when the app restarts.
+
+Do: keep clear and stop the OpMode. **The next Init may run the new code.** Check it on blocks.
+
+## The robot said no
+
+**`Your new code is not running. It was refused: ...`**, or `failed`, or `replaced`. Read the reason, and check the robot before you drive.
+
+| The reason says | Do |
+| --- | --- |
+| `the libraries changed since the last full install` | Do a normal install |
+| `this robot does not trust this laptop yet` | Do a normal install from this laptop, then commit `kload.keys` |
+| `could not write to storage`, `could not store` or `restart the robot first` | Restart the robot, then send again. After a restart the code may run |
+| `it did not stay up after ... starts`, or a Java error | Your code broke the app or would not load. Fix it and send again |
+| `a newer deploy took its place, or ...` | Check the robot. Someone sent after you, or the code would not load |
+| Anything else | Send again |
+
+## The laptop doesn't know
+
+| Message | Do |
+| --- | --- |
+| `I lost contact with the robot, so I can't tell which code will run.` | **Check the robot before you drive** |
+| `Your new code started, but the robot never said it was healthy.` | Check the robot |
+| `The robot did not answer in 45 s. I took the upload back, so this code will not run.` | Check the connection and send again. Something you sent earlier may still be waiting |
+| `The upload failed. This code is not on the robot, ...` | Send again. Something you sent earlier may still be waiting |
+| `The robot could not take the upload. This code will not run, ...` | Restart the robot, send again |
+
+## Before anything was sent
+
+| Message | Do |
+| --- | --- |
+| `No robot is connected to adb.` | Plug in USB, or join its Wi-Fi and run `adb connect 192.168.43.1:5555` |
+| `More than one device is connected` | Add `-Pkload.serial=` and the robot's id from the list |
+| `K Load is not answering on this robot.` | Open the robot app. If it is open, do a normal install with K Load in it |
+| `Something a hot load can't change is different ...` | If you just installed, wait for the app to start and send again. If not, do a normal install |
+| `no signing key at ...` | [Make this laptop's key](install.md) |
+
+## On the Driver Station
+
+| Warning | Means |
+| --- | --- |
+| `K Load started hot loaded code in place of the installed app's.` | Hot code was started. The warning can stay after the robot has gone back, until it restarts |
+| `K Load went back to older code.`, or `could not start the new code` | Your newest code is not running |
+| `K Load cannot write to storage.` | No more sends until the robot restarts |
+| `K Load's saved state was damaged.` | Do a normal install and tell us |
+| `K Load is off: ...` | The installed app runs. The reason follows |
+
+## Read the whole story
+
+Each send writes a file in `kload-logs/`, next to `gradlew`, and prints its path. It leaves out keys, passwords and your name as far as it can, but it has class names and errors from your code. Read it before you post it.
+
+---
+
+Tested on: The messages are copied from the code. Tested with a pretend robot.
