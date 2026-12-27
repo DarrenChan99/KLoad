@@ -26,11 +26,18 @@ public final class HotNames {
     }
 
     /**
-     * Always use the installed copy of this class and the classes inside it. The SDK remembers
-     * hardware driver classes from the install, so a second copy would not match.
+     * Always use the installed copy of this class and the classes inside it. The SDK takes some
+     * classes from the install, such as hardware drivers, so a second copy would not match. The build
+     * finds them and the team classes they use.
      */
     public void keep(String className) {
         kept.add(className);
+    }
+
+    /** True for every class of the team, also one that stays as installed. */
+    public boolean isTeam(String className) {
+        for (String p : packages) if (className.startsWith(p + ".")) return true;
+        return false;
     }
 
     /**

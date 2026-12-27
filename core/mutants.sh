@@ -38,30 +38,45 @@ one no-folder-sync Engine.java 'fs.syncDir(BUNDLES);' '' &
 one state-in-place Engine.java 'fs.write(STATE_NEW, next.encode());' 'fs.write(STATE, next.encode()); fs.write(STATE_NEW, next.encode());' &
 wait
 one state-no-sync  Engine.java 'fs.sync(STATE_NEW);' '' &
-one no-counting    Engine.java 'if (next.tries >= limit) {' 'if (false) {' &
+one no-counting    Engine.java 'if (next.tries >= TRIAL_STARTS) stop(' 'if (false) stop(' &
 one replay         Engine.java 'if (b.build <= state.highest) {' 'if (false) {' &
 wait
 one stale-libs     Engine.java 'if (!b.libs.equals(libs)) {' 'if (false) {' &
-one trust-trial    Engine.java 'if (s.good) s.previous = s.current;' 's.previous = s.current;' &
+one drops-confirmed Engine.java '} else if (!next.good) {' '} else {' &
 one no-signature   Bundle.java 'if (signer == null) throw' 'if (false) throw' &
 wait
 # Two checks each compare the file hashes, so both have to go.
 one no-hash        Bundle.java 'if (!Bytes.sha256(raw, at, length).equals(f[0])) throw' 'if (false) throw' \
                                'if (!Arrays.equals(manifest, manifest(build, libs, note, files))) {' 'if (false) {' &
-one delete-early   Engine.java 'if (!f.equals(state.current) && !f.equals(state.previous) && !f.equals(state.pending)) {' 'if (!f.equals(state.current) && !f.equals(state.pending)) {' &
+one delete-early   Engine.java 'if (!f.equals(state.current) && !f.equals(state.pending)) {' 'if (!f.equals(state.current)) {' &
 one write-when-broken Engine.java 'if (broken != null) return false;' '' &
-one install-app-on-fallback Engine.java 's.current = s.previous;' 's.current = State.BASE;' &
-one keep-good-forever Engine.java 'int limit = next.good ? limits.goodStarts : limits.trialStarts;' 'int limit = next.good ? Integer.MAX_VALUE : limits.trialStarts;' &
+one installed-app-instead Engine.java $'(why);\n        s.current = State.NONE;' $'(why);\n        s.current = State.BASE;' &
+one installed-app-when-damaged Engine.java $'s.app = app;\n        s.current = State.NONE;' 's.app = app;' &
 one old-inbox      Desk.java   'if (!parts[1].equals(engine.app())) throw' 'if (false) throw' &
 one confirm-needs-desk Watch.java 'trouble = "deploys are off, because the shared folder failed: " + e.getMessage();' 'return "deploys are off";' &
 wait
-one fallback-gets-a-free-start Engine.java 's.tries = State.BASE.equals(s.current) ? 0 : 1;' 's.tries = 0;' &
-one uncounted-trial Engine.java 'if (!next.good) fallBack(state, "storage failed during its trial. After a restart it may run");' '' &
+one no-reason      Engine.java 's.failedWhy = Bytes.oneLine(why);' '' &
+one uncounted-trial Engine.java 'if (!next.good) stop(state, "storage failed during its trial. After a restart it may run");' '' &
 one waiting-when-broken Engine.java 'if (broken == null) return new String[]{"waiting"' 'if (true) return new String[]{"waiting"' &
 one stale-waiting  Desk.java   'if (engine.phase(id)[0].equals("waiting")) retract(id);' '{}' &
 wait
+one crash-ignored  Engine.java 'if (state.good || !running.equals(state.current)) return false;' 'if (true) return false;' &
+one crash-drops-confirmed Engine.java 'if (state.good || !running.equals(state.current)) return false;' '' &
+one push-during-opmode Desk.java 'if (opModeActive) {' 'if (false) {' &
+wait
+one starts-later   Engine.java 'if (!asked) drop();' '' &
+one read-error-forgets Engine.java $'broken = "storage: " + e.getMessage();\n                    throw new Refused("the robot could not read' 'throw new Refused("the robot could not read' &
+one write-error-forgets Engine.java $'broken = "storage: " + e.getMessage();\n                    throw new Refused("the robot could not write' 'throw new Refused("the robot could not write' &
+one starts-after-opmode Watch.java 'if (opModeActive) engine.drop();' '' &
+one silent-failure Engine.java $'note("running no team code");\n        sayIfHot();' '' &
+wait
 one silent-hot     Engine.java '                sayIfHot();' '' &
 one still-beat     Desk.java   '"\nbeat " + polls / 4' '"\nbeat 0"' &
+wait
+one restart-loop   Engine.java ' || state.pending.equals(restartedFor)' '' &
+one always-first-start Engine.java 'firstStart = running.equals(promoted);' 'firstStart = true;' &
+one hide-pending   Desk.java   '"\npending " + engine.pending()' '"\npending none"' &
+one no-ping        Desk.java   'for (String f : shared.list("ping")) shared.delete("ping/" + f);' '' &
 wait
 TOTAL=0; MISSED=0
 for d in "$W"/*/; do TOTAL=$((TOTAL + 1)); [ -f "$d/missed" ] && MISSED=$((MISSED + 1)); done

@@ -27,7 +27,7 @@ $('go').onclick = () => now.app && now.app.active ? post('/stop') : post('/start
 $('src').onkeydown = e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !$('send').disabled) { e.preventDefault(); $('send').click(); } };
 
 const set = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; };
-const phases = { trial: 'Being watched for 4 seconds before it counts as good', confirmed: 'Good. It survives a restart' };
+const phases = { trial: 'Being watched for 4 seconds before it counts as good', confirmed: 'Good. It survives a restart', stopped: 'The last push failed. Send working code' };
 
 function draw(s) {
   now = s;

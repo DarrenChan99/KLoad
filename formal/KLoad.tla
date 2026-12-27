@@ -1,7 +1,7 @@
 ------------------------------- MODULE KLoad -------------------------------
 (***************************************************************************)
 (* The K Load protocol: laptops upload, the robot checks, stores, starts   *)
-(* and either confirms a bundle or goes back. Power can fail between any   *)
+(* and either confirms a bundle or runs no team code. Power can fail between any   *)
 (* two storage steps. This is a model. It says nothing about typing        *)
 (* mistakes in the Java, which is what core/src/test is for.               *)
 (*                                                                         *)
@@ -14,8 +14,7 @@
 (*                                                                         *)
 (* Left out: laptops taking an upload back, lost replies, storage that     *)
 (* fails instead of losing power, a damaged state file, a power cut inside *)
-(* a trial start's own code, and the limit of 8 starts for confirmed code. *)
-(* The Java tests cover those.                                             *)
+(* a trial start's own code. The Java tests cover those.                   *)
 (*                                                                         *)
 (* Bug = "none" is the real protocol. Every other value breaks one rule on *)
 (* purpose, and check.sh requires TLC to catch each of them.               *)
@@ -26,11 +25,12 @@ CONSTANTS N, MaxCuts, MaxOpModes, MaxUploads, MaxInstalls, TrialStarts, Bug
 
 B     == 1..N
 Base  == 0            \* The code in the installed app. Also "no pending bundle".
+NoCode == N + 1       \* No team code at all, after a failure.
 Kinds == {"good", "throws", "kills", "damaged", "stale"}
 
-State == [app: 0..MaxInstalls, highest: 0..N, cur: 0..N, good: BOOLEAN, tries: 0..TrialStarts + 1,
-          prev: 0..N, pend: 0..N]
-Fresh == [app |-> 0, highest |-> 0, cur |-> Base, good |-> TRUE, tries |-> 0, prev |-> Base, pend |-> Base]
+State == [app: 0..MaxInstalls, highest: 0..N, cur: 0..NoCode, good: BOOLEAN, tries: 0..TrialStarts + 1,
+          pend: 0..N]
+Fresh == [app |-> 0, highest |-> 0, cur |-> Base, good |-> TRUE, tries |-> 0, pend |-> Base]
 Torn  == [torn |-> TRUE]   \* A state file cut off half way.
 
 VARIABLES
@@ -51,11 +51,11 @@ VARIABLES
   opmodes, cuts,
   starts,     \* ghost: B -> times this bundle was started
   accepts,    \* ghost: B -> times this bundle was durably accepted
-  proven,     \* ghost: bundles that were confirmed
+  proven,     \* ghost: bundles that were durably confirmed
   app,        \* which full install the robot has
   tag,        \* B -> the install the laptop named when it sent the bundle
   from,       \* ghost: B -> that name, for the bundles the robot took
-  last,       \* ghost: the newest bundle this install has durably confirmed
+  last,       \* ghost: the newest bundle that was durably made the one to start
   told        \* B -> what the laptop reported: "none", "ok", "refused"
 
 vars == <<kind, upload, inbox, uploads, file, fsafe, nsafe, st, stOld, mem, next, pc, job, after,
@@ -136,8 +136,9 @@ SaveSync ==
   /\ st' = next /\ stOld' = {} /\ mem' = next /\ pc' = after
   /\ accepts' = IF next.pend # Base /\ next.pend # mem.pend
                 THEN [accepts EXCEPT ![next.pend] = @ + 1] ELSE accepts
-  /\ last' = IF next.good /\ next.cur # Base THEN next.cur ELSE last
-  /\ UNCHANGED <<laptop, disk, next, job, after, running, starts, proven, from, world>>
+  /\ proven' = IF next.good /\ next.cur \in B THEN proven \cup {next.cur} ELSE proven
+  /\ last' = IF next.cur \in B THEN next.cur ELSE last
+  /\ UNCHANGED <<laptop, disk, next, job, after, running, starts, from, world>>
 
 --------------------------------------------------------------------------
 (* Taking a bundle in. *)
@@ -178,10 +179,10 @@ PutSync ==
                              ELSE Save(Pending, "gc")
   /\ UNCHANGED <<laptop, file, fsafe, st, stOld, mem, job, running, ghosts, world>>
 
-Collect(s) == file' = [d \in B |-> IF d \in {s.cur, s.prev, s.pend} THEN file[d] ELSE "none"]
+Collect(s) == file' = [d \in B |-> IF d \in {s.cur, s.pend} THEN file[d] ELSE "none"]
 
 GcFirst ==
-  /\ pc = "gcfirst" /\ Collect([Pending EXCEPT !.prev = Base]) /\ Save(Pending, "gc")
+  /\ pc = "gcfirst" /\ Collect([Pending EXCEPT !.cur = Base]) /\ Save(Pending, "gc")
   /\ UNCHANGED <<laptop, fsafe, nsafe, st, stOld, mem, job, running, ghosts, world>>
 
 \* A delete that is lost in a cut only leaves a file nobody points to, so deletes count at once.
@@ -192,43 +193,52 @@ Gc ==
 --------------------------------------------------------------------------
 (* Starting code. *)
 
-Promote(s) == [s EXCEPT !.prev = IF s.good \/ Bug = "trust-trial" THEN s.cur ELSE s.prev,
-                        !.cur = s.pend, !.pend = Base, !.good = FALSE, !.tries = 1]
-Older(s)    == IF Bug = "always-installed-app" THEN Base ELSE s.prev
-FallBack(s) == [s EXCEPT !.cur = Older(s), !.prev = Base, !.good = TRUE,
-                         !.tries = IF Older(s) = Base THEN 0 ELSE 1]
+Promote(s) == [s EXCEPT !.cur = s.pend, !.pend = Base, !.good = FALSE, !.tries = 1]
+Stop(s) == [s EXCEPT !.cur = IF Bug = "runs-installed-app-instead" THEN Base ELSE NoCode, !.good = TRUE, !.tries = 0]
 
-\* While pc is not "idle" the engine holds the lock an OpMode needs to start.
+\* An OpMode was started just before the restart. The bundle is dropped, so it can't start later on.
+Drop ==
+  /\ pc = "idle" /\ mem.pend # Base /\ opmode
+  /\ Save([mem EXCEPT !.pend = Base], "idle")
+  /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, running, ghosts, world>>
+
+\* The robot restarts the app, and Boot starts the pending bundle. Not a power cut: the kernel still has
+\* every write. Restarting ends an OpMode if one runs, which is why it must wait.
 Activate ==
   /\ pc = "idle" /\ mem.pend # Base
   /\ ~opmode \/ Bug = "no-idle-check"
-  /\ Save(Promote(mem), "launch")
-  /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, running, ghosts, world>>
+  /\ pc' = "boot" /\ running' = Base /\ opmode' = FALSE
+  /\ UNCHANGED <<laptop, disk, st, stOld, mem, next, job, after, ghosts, opmodes, cuts, kind, app>>
 
 Loadable(d) == file[d] = "full" /\ Verified(d)
 
 Launch ==
   /\ pc = "launch"
   /\ LET d == mem.cur IN
-     \/ /\ d = Base /\ running' = Base /\ pc' = "gc"
+     \/ /\ d \in {Base, NoCode} /\ running' = d /\ pc' = "gc"
         /\ UNCHANGED <<starts, next, after, cuts, opmode>>
-     \/ /\ d # Base /\ ~Loadable(d) /\ Bug \notin {"watched-folder", "no-check"}
-        /\ Save(FallBack(mem), "launch") /\ UNCHANGED <<running, starts, cuts, opmode>>
-     \/ /\ d # Base
+     \/ /\ d \in B /\ ~Loadable(d) /\ Bug \notin {"watched-folder", "no-check"}
+        /\ Save(Stop(mem), "launch") /\ UNCHANGED <<running, starts, cuts, opmode>>
+     \/ /\ d \in B
         /\ (Loadable(d) \/ Bug \in {"watched-folder", "no-check"})
         /\ starts' = [starts EXCEPT ![d] = IF @ > TrialStarts THEN @ ELSE @ + 1]
-        /\ CASE kind[d] = "throws" -> Save(FallBack(mem), "launch") /\ UNCHANGED <<running, cuts, opmode>>
+        /\ CASE kind[d] = "throws" -> Save(Stop(mem), "launch") /\ UNCHANGED <<running, cuts, opmode>>
              [] kind[d] = "kills"  -> pc' = "dead" /\ UNCHANGED <<next, after, running, cuts, opmode>>
              [] OTHER -> running' = d /\ pc' = "gc" /\ UNCHANGED <<next, after, cuts, opmode>>
   /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, accepts, proven, from, last, opmodes, kind, app>>
 
 \* The health window passed.
 Confirm ==
-  /\ pc = "idle" /\ running # Base /\ running = mem.cur
-  /\ ~mem.good \/ mem.tries > 0
+  /\ pc = "idle" /\ running \in B /\ running = mem.cur
+  /\ ~mem.good
   /\ Save([mem EXCEPT !.good = TRUE, !.tries = 0], "idle")
-  /\ proven' = proven \cup {running}
-  /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, running, starts, accepts, from, last, world>>
+  /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, running, ghosts, world>>
+
+\* The app crashed during the trial. K Load writes that down and ends what is left of it.
+Crash ==
+  /\ pc = "idle" /\ running \in B /\ running = mem.cur /\ ~mem.good
+  /\ Save(Stop(mem), "boot") /\ running' = Base /\ opmode' = FALSE
+  /\ UNCHANGED <<laptop, disk, st, stOld, mem, job, ghosts, opmodes, cuts, kind, app>>
 
 --------------------------------------------------------------------------
 (* Power cuts, app deaths and starting again. *)
@@ -259,17 +269,16 @@ AppDied ==
 
 Boot ==
   /\ pc = "boot" /\ st # Torn
-  /\ mem' = st
+  /\ mem' = st /\ proven' = IF st.good /\ st.cur \in B THEN proven \cup {st.cur} ELSE proven
+  /\ last' = IF st.app = app /\ st.cur \in B THEN st.cur ELSE last
   /\ IF st.app # app THEN Save([Fresh EXCEPT !.app = app, !.highest = st.highest], "launch")
      ELSE IF st.pend # Base THEN Save(Promote(st), "launch")
-     ELSE IF st.cur # Base /\ ~st.good /\ st.tries >= TrialStarts /\ Bug # "no-counting"
-          THEN Save(FallBack(st), "launch")
-     ELSE IF st.cur # Base /\ ~st.good /\ Bug # "no-counting"
+     ELSE IF st.cur \in B /\ ~st.good /\ st.tries >= TrialStarts /\ Bug # "no-counting"
+          THEN Save(Stop(st), "launch")
+     ELSE IF st.cur \in B /\ ~st.good /\ Bug # "no-counting"
           THEN Save([st EXCEPT !.tries = @ + 1], "launch")
-     \* A good bundle has its own, higher limit. It is left out here: drivers flicking power
-     \* is about counting, which EngineTest covers.
      ELSE pc' = "launch" /\ UNCHANGED <<next, after>>
-  /\ UNCHANGED <<laptop, disk, st, stOld, job, running, ghosts, world>>
+  /\ UNCHANGED <<laptop, disk, st, stOld, job, running, starts, accepts, from, world>>
 
 --------------------------------------------------------------------------
 (* Drivers. *)
@@ -287,38 +296,42 @@ StopOpMode ==
 Robot == \/ SaveWrite \/ SaveRename \/ SaveSync \/ PutRename \/ PutSync \/ GcFirst \/ Gc
          \/ Launch \/ Boot \/ AppDied
 
-Next == \/ Robot \/ Activate \/ Confirm \/ PowerCut \/ Install \/ StartOpMode \/ StopOpMode
+Next == \/ Robot \/ Drop \/ Activate \/ Confirm \/ Crash \/ PowerCut \/ Install \/ StartOpMode \/ StopOpMode
         \/ \E d \in B : StartUpload(d) \/ FinishUpload(d) \/ HandOver(d) \/ ReadAnswer(d) \/ Take(d)
 
 Spec == Init /\ [][Next]_vars
 
 \* The robot keeps going, drivers stop their OpModes, and a laptop that finished an upload hands it over.
-FairSpec == Spec /\ WF_vars(Robot) /\ WF_vars(Activate) /\ WF_vars(Confirm) /\ WF_vars(StopOpMode)
+FairSpec == Spec /\ WF_vars(Robot) /\ WF_vars(Drop) /\ WF_vars(Activate) /\ WF_vars(Confirm) /\ WF_vars(StopOpMode)
                  /\ \A d \in B : WF_vars(HandOver(d)) /\ WF_vars(Take(d))
 
 --------------------------------------------------------------------------
 (* What must always hold. *)
 
-OnlyCheckedCodeRuns == running # Base => Verified(running) /\ file[running] = "full"
+OnlyCheckedCodeRuns == running \in B => Verified(running) /\ file[running] = "full"
 
 \* Whatever a cut leaves behind, the state file is whole and names only bundles that are really there.
-Points(s) == s # Torn /\ \A d \in {s.cur, s.prev, s.pend} \ {Base} :
+Points(s) == s # Torn /\ \A d \in {s.cur, s.pend} \ {Base, NoCode} :
                            file[d] = "full" /\ fsafe[d] /\ nsafe[d]
 DiskAlwaysMakesSense == \A s \in {st} \cup stOld : Points(s)
 
 BrokenCodeStopsTrying == \A d \in B : kind[d] = "kills" => starts[d] <= TrialStarts
 NothingIsAcceptedTwice == \A d \in B : accepts[d] <= 1
-OnlyProvenCodeIsTheFallback == mem.prev # Base => mem.prev \in proven
-\* Whatever comes after it, confirmed code is replaced only by newer code or by a full install.
-ConfirmedCodeSurvives == pc = "idle" => running >= last
+\* Once a push was made the one to start, nothing older ever runs in its place: not an older push, not the installed app.
+\* Only newer code, no team code at all, or a full install.
+NothingOlderStandsIn == pc = "idle" => running >= last
+\* Confirmed code is stopped only by newer code that did not work, or by a full install.
+ConfirmedCodeSurvives == pc = "idle" /\ running = NoCode => last \notin proven
 \* A bundle sent before a full install never replaces the code in that install.
-NewInstallWins == running # Base => from[running] = app
+NewInstallWins == running \in B => from[running] = app
 DoneMeansItRan == \A d \in B : told[d] = "ok" => d \in proven
 
 \* Code never changes under a running OpMode. Losing power ends the OpMode too.
 CodeHoldsStillInOpModes == [][opmode /\ opmode' => running' = running]_vars
+\* Only the driver, lost power, a full install or its own crash ends an OpMode. K Load never does.
+OpModesAreNeverCutShort == [][opmode /\ ~opmode' => pc' = pc \/ cuts' # cuts \/ app' # app \/ next'.cur = NoCode]_vars
 CounterOnlyGoesUp == [][mem'.highest >= mem.highest]_vars
 
-\* In the end the robot settles on code that was confirmed, or on the installed app, with nothing left over.
-ItSettles == <>[](pc = "idle" /\ mem.pend = Base /\ running = mem.cur /\ (running = Base \/ mem.good))
+\* In the end the robot settles on code that was confirmed, on the installed app, or on none, with nothing left over.
+ItSettles == <>[](pc = "idle" /\ mem.pend = Base /\ running = mem.cur /\ (running \in {Base, NoCode} \/ mem.good))
 =============================================================================

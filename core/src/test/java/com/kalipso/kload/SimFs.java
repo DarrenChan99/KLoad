@@ -54,6 +54,8 @@ final class SimFs implements Fs {
     /** Fail this operation with a full disk. */
     int failAt = Integer.MAX_VALUE;
     boolean failFromThereOn = false;
+    /** Reading this file fails, as if the chip had a bad moment. */
+    String unreadable;
     boolean dead = false;
     /** True if the planned power cut really happened. */
     boolean cutDone = false;
@@ -114,6 +116,7 @@ final class SimFs implements Fs {
     @Override
     public byte[] read(String path, long max) throws IOException {
         if (dead) throw new PowerCut();
+        if (path.equals(unreadable)) throw new IOException("read error (test)");
         Node n = visible.get(path);
         if (n == null) throw new IOException("missing " + path);
         if (n.data.length > max) throw new IOException("too long " + path);

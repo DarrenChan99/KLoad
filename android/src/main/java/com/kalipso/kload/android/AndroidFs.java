@@ -41,8 +41,15 @@ final class AndroidFs implements Fs {
     }
 
     @Override
-    public boolean exists(String path) {
-        return at(path).exists();
+    public boolean exists(String path) throws IOException {
+        // File.exists says no after any error. Then a robot with pushed code would look like a new install.
+        try {
+            Os.stat(at(path).getPath());
+            return true;
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ENOENT) return false;
+            throw new IOException("cannot look for " + path + ": " + e.getMessage(), e);
+        }
     }
 
     @Override
@@ -103,7 +110,11 @@ final class AndroidFs implements Fs {
 
     @Override
     public void delete(String path) throws IOException {
-        File f = at(path);
-        if (f.exists() && !f.delete() && f.exists()) throw new IOException("cannot delete " + path);
+        // Not File.exists: the hub remembers shared files for a while after the laptop took them away.
+        try {
+            Os.remove(at(path).getPath());
+        } catch (ErrnoException e) {
+            if (e.errno != OsConstants.ENOENT) throw new IOException("cannot delete " + path + ": " + e.getMessage(), e);
+        }
     }
 }

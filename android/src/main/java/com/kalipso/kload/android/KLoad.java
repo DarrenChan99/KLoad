@@ -2,6 +2,7 @@ package com.kalipso.kload.android;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Process;
 import com.kalipso.kload.Bundle;
 import com.kalipso.kload.Bytes;
 import com.kalipso.kload.Desk;
@@ -13,10 +14,9 @@ import com.kalipso.kload.Keys;
 import com.kalipso.kload.Watch;
 import com.qualcomm.ftccommon.CommandList;
 import com.qualcomm.ftccommon.FtcEventLoop;
-import com.qualcomm.robotcore.eventloop.opmode.OpModeManager;
 import com.qualcomm.robotcore.eventloop.opmode.OpModeManagerImpl;
-import com.qualcomm.robotcore.hardware.configuration.annotations.DeviceProperties;
 import com.qualcomm.robotcore.robocol.Command;
+import com.qualcomm.robotcore.hardware.RobotCoreLynxUsbDevice;
 import com.qualcomm.robotcore.util.RobotLog;
 import dalvik.system.DexFile;
 import java.io.ByteArrayOutputStream;
@@ -40,6 +40,7 @@ import org.firstinspires.ftc.robotcore.internal.opmode.InstanceOpModeRegistrar;
 import org.firstinspires.ftc.robotcore.internal.opmode.OpModeMetaAndClass;
 import org.firstinspires.ftc.robotcore.internal.opmode.RegisteredOpModes;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
+import org.firstinspires.ftc.robotcore.internal.ui.UILocation;
 
 /**
  * The robot side. The SDK finds {@link #attach} by its annotation, so adding the library is the
@@ -51,6 +52,8 @@ public final class KLoad implements Host {
     /** How long new code must keep the app alive before it counts as good. */
     private static final long HEALTHY_MS = 10_000;
     private static final long POLL_MS = 250;
+    /** Pops up on the Driver Station when newly sent code has passed its health window. */
+    static final String LOADED = "KLoad successfully ran";
 
     /** Told after each switch, for tools that read team classes, such as a dashboard. */
     public interface Listener {
@@ -59,19 +62,24 @@ public final class KLoad implements Host {
     }
 
     private static final List<Listener> LISTENERS = new CopyOnWriteArrayList<Listener>();
-    private static KLoad instance;
+    private static volatile KLoad instance;
+    private static boolean saidOff = false;
     private static final Journal JOURNAL = new Journal(new File(AppUtil.FIRST_FOLDER, "kload"));
 
     private final Context context;
     private final HotNames names;
     private final OpModeList opModes;
+    private final Idle idle = new Idle();
     private final File runFolder;
     private final Engine engine;
     private final Watch watch;
     private volatile OpModeManagerImpl manager;
     /** True once the SDK has built its OpMode list and ours is in it. */
     private volatile boolean listed = false;
+    /** Why no team code runs, or null. */
+    private volatile String failure;
     private String lastProblem = "";
+    private boolean announced = false;
 
     public static void addListener(Listener l) {
         LISTENERS.add(l);
@@ -89,27 +97,37 @@ public final class KLoad implements Host {
                 instance.engine.sayIfHot(); // A robot restart clears the warnings.
             }
             instance.manager = eventLoop.getOpModeManager();
-        } catch (Throwable t) {
-            // Without K Load the robot simply runs the installed app.
+        } catch (final Throwable t) {
+            // The warning goes away at INIT. This stays in the list.
+            if (instance == null && !saidOff) {
+                saidOff = true; // The SDK calls us again at every robot restart.
+                RegisteredOpModes.getInstance().addInstanceOpModeRegistrar(new InstanceOpModeRegistrar() {
+                    @Override
+                    public void register(InstanceOpModeManager list) {
+                        if (instance == null) list.register(PushFailed.OFF, PushFailed.off(String.valueOf(t.getMessage())));
+                    }
+                });
+            }
+            // Without K Load the robot runs the installed app, which can be older than the last push.
             JOURNAL.note("K Load is off: " + t);
             RobotLog.ee(TAG, t, "K Load is off");
-            RobotLog.addGlobalWarningMessage("K Load is off: " + t.getMessage());
+            RobotLog.addGlobalWarningMessage("K Load is off, so the installed app runs and not your last push. " + t.getMessage());
         }
     }
 
     private KLoad(Context context) throws Exception {
         this.context = context.getApplicationContext();
         String apk = this.context.getPackageCodePath();
-        // Written by kload.gradle: the fingerprint, then the hot package.
+        // Written by kload.gradle: the fingerprint, the hot package, and the team classes that stay as installed.
         String[] built = asset("kload.libs").trim().split("\\s+");
-        if (built.length != 2) throw new IOException("kload.libs is damaged");
+        if (built.length < 2) throw new IOException("kload.libs is damaged");
         names = new HotNames(built[1]);
-        keepDrivers(apk);
+        for (int i = 2; i < built.length; i++) names.keep(built[i]);
         RegisteredOpModes sdk = RegisteredOpModes.getInstance();
-        opModes = new OpModeList(sdk, names);
+        opModes = new OpModeList(sdk, names, this);
         runFolder = new File(this.context.getCodeCacheDir(), "kload");
         engine = new Engine(new AndroidFs(new File(this.context.getFilesDir(), "kload")),
-                Keys.parse(asset("kload.keys")), appIdentity(this.context, apk), built[0], this, new Engine.Limits());
+                Keys.parse(asset("kload.keys")), appIdentity(this.context, apk), built[0], this);
         addListener(new DashboardLink(this.context.getClassLoader()));
         watch = new Watch(engine, new Desk(new AndroidFs(new File(AppUtil.FIRST_FOLDER, "kload")), engine), HEALTHY_MS);
 
@@ -126,13 +144,34 @@ public final class KLoad implements Host {
         // list's lock. So the worker puts our OpModes back as soon as the SDK is finished.
         sdk.addInstanceOpModeRegistrar(new InstanceOpModeRegistrar() {
             @Override
-            public void register(InstanceOpModeManager ignored) {
+            public void register(InstanceOpModeManager list) {
+                // Warnings go away when someone presses INIT. This stays until there is code to run.
+                if (failure != null) list.register(PushFailed.META, PushFailed.because(failure));
                 worker.execute(new Runnable() {
                     @Override
                     public void run() {
                         restoreList();
                     }
                 });
+            }
+        });
+        final Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    String where = "";
+                    for (StackTraceElement f : e.getStackTrace()) if (where.isEmpty() && names.isHot(f.getClassName())) where = " at " + f;
+                    RobotLog.ee(TAG, e, "the app crashed in thread " + t.getName());
+                    if (engine.crashed(e + where + ", thread " + t.getName())) {
+                        stopMotors();
+                        restart();
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                    // Android must still hear about the crash.
+                }
+                if (before != null) before.uncaughtException(t, e);
             }
         });
         // Nothing after this may throw, because a start was counted and must be able to be confirmed.
@@ -152,6 +191,7 @@ public final class KLoad implements Host {
             sendList();
         } catch (Throwable t) {
             problem(t);
+            tell("K Load could not list the OpModes, so this code is not confirmed. " + t);
         }
     }
 
@@ -160,6 +200,13 @@ public final class KLoad implements Host {
         try {
             if (!listed) return;
             String trouble = watch.step(!idle(), System.nanoTime() / 1_000_000);
+            // Older code and later starts are never a first start, so going back never looks like success.
+            if (!announced && engine.firstStart() && engine.phase(engine.running())[0].equals("confirmed")
+                    && NetworkConnectionHandler.getInstance().isPeerConnected()) {
+                announced = true;
+                note("Driver Station: " + LOADED);
+                AppUtil.getInstance().showToast(UILocation.BOTH, LOADED);
+            }
             if (trouble != null) problem(new IOException(trouble));
         } catch (Throwable t) {
             problem(t);
@@ -176,8 +223,7 @@ public final class KLoad implements Host {
     }
 
     private boolean idle() {
-        OpModeManagerImpl m = manager;
-        return m == null || OpModeManager.DEFAULT_OP_MODE_NAME.equals(m.getActiveOpModeName());
+        return idle.is(manager);
     }
 
     // ---- Host ----
@@ -186,15 +232,19 @@ public final class KLoad implements Host {
     public void load(Bundle bundle) throws Exception {
         byte[] code = bundle.files().get("code.jar");
         if (code == null) throw new IOException("the bundle has no code.jar");
-        if (!runFolder.isDirectory() && !runFolder.mkdirs()) throw new IOException("cannot make " + runFolder);
+        if (!runFolder.isDirectory() && !runFolder.mkdirs()) throw new StorageFailed(new IOException("cannot make " + runFolder));
         AndroidFs run = new AndroidFs(runFolder);
-        for (String old : run.list("")) run.delete(old);
         String file = bundle.id + ".jar";
-        run.write(file, code);
+        try {
+            for (String old : run.list("")) run.delete(old);
+            run.write(file, code);
+        } catch (IOException e) {
+            throw new StorageFailed(e);
+        }
         File jar = new File(runFolder, file);
         if (!jar.setReadOnly()) throw new IOException("cannot protect " + jar);
 
-        HotLoader loader = new HotLoader(jar.getPath(), runFolder.getPath(), context.getClassLoader(), names);
+        HotLoader loader = new HotLoader(jar.getPath(), context.getClassLoader(), names);
         List<Class<?>> classes = new ArrayList<Class<?>>();
         for (String name : classNames(jar.getPath())) {
             // Finds missing classes now, not in the middle of a match. Runs no team code.
@@ -204,6 +254,13 @@ public final class KLoad implements Host {
         opModes.use(found);
         switched(classes);
         note("build " + bundle.build + " has " + classes.size() + " classes and " + found.size() + " OpModes");
+    }
+
+    @Override
+    public void loadNothing(String why) {
+        failure = why;
+        opModes.stop();
+        switched(Collections.<Class<?>>emptyList());
     }
 
     @Override
@@ -220,17 +277,103 @@ public final class KLoad implements Host {
             } catch (Throwable t) {
                 JOURNAL.note("a listener failed: " + t);
                 RobotLog.ee(TAG, t, "a listener failed");
+                tell("The dashboard may change settings of older code. " + t);
             }
         }
     }
 
     @Override
+    public byte[] installedSources() {
+        try {
+            return asset("kload.sources").getBytes(Bytes.UTF8);
+        } catch (IOException e) {
+            JOURNAL.note("no list of the installed source files: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * The way the SDK itself restarts the app when an OpMode is stuck. For a push the motors are off
+     * already, because the SDK does that at the end of every OpMode. A crash calls stopMotors first.
+     */
+    @Override
+    public void restart() {
+        // The SDK has Android start the app again 1.5 s from now. If something keeps this process from
+        // ending, it must be gone by then, or that start goes to an app that is about to end.
+        Thread hardStop = new Thread("K Load restart") {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                Process.killProcess(Process.myPid());
+            }
+        };
+        hardStop.setDaemon(true);
+        hardStop.setPriority(Thread.MAX_PRIORITY); // This thread has the lowest, and passes it on.
+        hardStop.start();
+        try {
+            AppUtil.getInstance().restartApp(0);
+        } catch (RuntimeException e) {
+            hardStop.interrupt(); // Nothing would start the app again.
+            throw e;
+        }
+    }
+
+    /**
+     * The app crashed, maybe in the middle of an OpMode. Without this the motors would keep their power
+     * until the hub notices that nobody talks to it. The SDK does the same before it restarts the app
+     * for a stuck OpMode, with the same limit: a hub that does not answer must not stop the restart.
+     */
+    private void stopMotors() {
+        final OpModeManagerImpl m = manager;
+        if (m == null || m.getHardwareMap() == null) return;
+        Thread stop = new Thread("K Load stops the motors") {
+            @Override
+            public void run() {
+                for (RobotCoreLynxUsbDevice hub : m.getHardwareMap().getAll(RobotCoreLynxUsbDevice.class)) {
+                    try {
+                        hub.lockNetworkLockAcquisitions();
+                        hub.failSafe();
+                    } catch (Throwable t) {
+                        RobotLog.ee(TAG, t, "could not stop the motors of a hub"); // The next hub still can.
+                    }
+                }
+            }
+        };
+        stop.setDaemon(true);
+        stop.setUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                RobotLog.ee(TAG, e, "could not stop the motors"); // Not our own handler again.
+            }
+        });
+        stop.start();
+        try {
+            stop.join(250);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        note(stop.isAlive() ? "the hubs did not confirm in time that the motors stopped" : "told the hubs to stop the motors");
+    }
+
+    @Override
     public boolean whenIdle(final Runnable action) {
         final boolean[] ran = {false};
-        // The SDK needs this same lock to look up an OpMode, so none can start until we are done.
+        // The SDK needs this same lock to look up an OpMode, so none can start until we are done. If INIT
+        // was pressed, idle() sees it, and then the OpMode starts as soon as we let go.
         RegisteredOpModes.getInstance().lockOpModesWhile(new Runnable() {
             @Override
             public void run() {
+                if (!idle()) return;
+                // The SDK may be between two steps of starting an OpMode, where idle() can't see it yet.
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    return;
+                }
                 if (!idle()) return;
                 action.run();
                 ran[0] = true;
@@ -261,19 +404,6 @@ public final class KLoad implements Host {
             NetworkConnectionHandler.getInstance().sendCommand(new Command(CommandList.CMD_NOTIFY_OP_MODE_LIST, json));
         } catch (RuntimeException e) {
             problem(e);
-        }
-    }
-
-    /** Hardware drivers inside TeamCode stay as installed. See {@link HotNames#keep}. */
-    private void keepDrivers(String apk) throws IOException {
-        ClassLoader app = context.getClassLoader();
-        for (String name : classNames(apk)) {
-            if (!names.isHot(name)) continue;
-            try {
-                if (Class.forName(name, false, app).isAnnotationPresent(DeviceProperties.class)) names.keep(name);
-            } catch (Throwable t) {
-                // A class that can't load is not a driver.
-            }
         }
     }
 

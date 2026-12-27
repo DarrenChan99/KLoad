@@ -40,22 +40,30 @@ public class ClaimTest {
     }
 
     final class Robot implements Host {
-        final Path root; Failing priv, shared; volatile String loaded = "nothing"; volatile boolean opMode, noIdle; Engine engine; Thread t; volatile boolean stop;
+        final Path root; Failing priv, shared; volatile String loaded = "nothing"; volatile boolean opMode, stuck; /* stuck: Android does not restart the app */ Engine engine; Thread t; volatile boolean stop; Watch w;
         volatile String libs = LIBS, app = APP;
         Robot(Path root) { this.root = root; }
         void start() throws IOException {
             stop = false;
             priv = new Failing(new DiskFs(root.resolve("private"))); shared = new Failing(new DiskFs(root.resolve("shared")));
-            engine = new Engine(priv.fs(), keys, app, libs, this, new Engine.Limits()); engine.boot();
-            Watch w = new Watch(engine, new Desk(shared.fs(), engine), 200);
-            w.step(opMode, System.nanoTime() / 1000000);
-            t = new Thread(() -> { try { while (!stop) { w.step(opMode, System.nanoTime() / 1000000); Thread.sleep(20); } } catch (InterruptedException e) { } });
+            app();
+            t = new Thread(() -> { try { while (!stop) { look(); Thread.sleep(20); } } catch (InterruptedException e) { } });
             t.setDaemon(true); t.start();
         }
+        /** A new life of the app. Storage that fails goes on failing. */
+        void app() {
+            engine = new Engine(priv.fs(), keys, app, libs, this); engine.boot();
+            w = new Watch(engine, new Desk(shared.fs(), engine), 200);
+            look();
+        }
+        void look() { try { w.step(opMode, System.nanoTime() / 1000000); } catch (FakeRobot.Restart e) { app(); } }
         void close() throws Exception { stop = true; t.join(); }
+        public void restart() { if (!stuck) throw new FakeRobot.Restart(); }
+        public byte[] installedSources() { return null; }
         public void load(Bundle b) { loaded = b.id; }
         public void loadBase() { loaded = "base"; }
-        public boolean whenIdle(Runnable r) { if (opMode || noIdle) return false; r.run(); return true; }
+        public void loadNothing(String why) { loaded = "none"; }
+        public boolean whenIdle(Runnable r) { if (opMode) return false; r.run(); return true; }
         public void tell(String m) { }
         public void note(String m) { }
     }
@@ -77,7 +85,7 @@ public class ClaimTest {
         try { String id = d.run(LIBS, "", () -> Collections.singletonMap("code.jar", new byte[500]), key);
             kinds.add("ok"); return id.equals(r.loaded) ? null : "said running, but " + r.loaded; } catch (Deploy.Stop e) { said = e.getMessage(); }
         kinds.add(said.replaceAll("[0-9]+", "").substring(0, Math.min(60, said.length())));
-        boolean now = !r.loaded.equals("base");
+        boolean now = runs(r);
         if (said.contains("still waiting")) {
             if (now) return "it runs already: " + said;
             r.opMode = false;
@@ -89,10 +97,12 @@ public class ClaimTest {
         if (said.contains("Your new code started")) return now ? null : said;
         if (said.contains("not running")) return now ? "it does run: " + said : null;
         r.opMode = false; Thread.sleep(700);
-        if (!r.loaded.equals("base")) return "it runs: " + said;
+        if (runs(r)) return "it runs: " + said;
         r.close(); r.start(); Thread.sleep(200);
-        return r.loaded.equals("base") ? null : "it runs after a restart: " + said;
+        return runs(r) ? "it runs after a restart: " + said : null;
     }
+    /** Pushed code, and not the installed app's or none. */
+    static boolean runs(Robot r) { return r.loaded.length() == 64; }
     /** What the robot last wrote for the laptop, so a failure says why. */
     static String answers(Path shared) throws IOException {
         StringBuilder b = new StringBuilder();
@@ -151,7 +161,7 @@ public class ClaimTest {
      * The old answer is still there when the new app has already started the bundle.
      */
     @Test public void aRestartAtTheDeadlineIsNotCalledWaiting() throws Exception {
-        Robot r = new Robot(tmpDir()); r.noIdle = true; r.start();
+        Robot r = new Robot(tmpDir()); r.stuck = true; r.start();
         Path flag = r.root.resolve("flag"), done = r.root.resolve("done"), t0 = r.root.resolve("t0");
         // Holds the first read of the answer that comes 1.8 s after the first one, until the app has restarted.
         String hold = "case \"$*\" in *answers/*) now=$(perl -MTime::HiRes=time -e 'printf \"%d\",time*1000'); [ -f '" + Script.path(t0) + "' ] || echo $now > '" + Script.path(t0) + "'\n"
@@ -163,9 +173,9 @@ public class ClaimTest {
                 Path answer; try (java.util.stream.Stream<Path> s = Files.list(r.root.resolve("shared/answers"))) { answer = s.findFirst().get(); }
                 String old = new String(Files.readAllBytes(answer), "UTF-8");
                 Files.write(answer, old.replaceAll("beat \\d+", "beat 999999").getBytes("UTF-8"));
-                r.noIdle = false;
+                r.stuck = false;
                 // The new app has started, and has not looked at the shared folder yet.
-                new Engine(new DiskFs(r.root.resolve("private")), keys, APP, LIBS, r, new Engine.Limits()).boot();
+                new Engine(new DiskFs(r.root.resolve("private")), keys, APP, LIBS, r).boot();
                 Files.createFile(done);
             } catch (Exception e) { e.printStackTrace(); }
         });
@@ -178,7 +188,7 @@ public class ClaimTest {
     @Test public void rightAfterAnInstallWithNewLibraries() throws Exception {
         Robot r = new Robot(tmpDir()); r.libs = Bytes.sha256("older libs".getBytes("UTF-8")); r.start(); r.close(); // the old app is gone, its status file stays
         try { new Deploy(new Adb(adb(r, ""), null), x -> { }).run(LIBS, "", () -> Collections.singletonMap("code.jar", new byte[5]), key); fail(); }
-        catch (Deploy.Stop e) { assertFalse("it was installed a moment ago: " + e.getMessage(), e.getMessage().contains("Do a normal install first")); }
+        catch (Deploy.Stop e) { assertTrue(e.getMessage(), e.getMessage().contains("wait until the app is up")); }
     }
 
     /** Another laptop's clock is a day ahead. Sends from this one must still work. */

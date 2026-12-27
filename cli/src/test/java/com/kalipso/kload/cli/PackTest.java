@@ -256,6 +256,68 @@ public class PackTest {
         assertNotEquals("an asset", a, Pack.fingerprint(Collections.singleton(asset)));
     }
 
+    /**
+     * The installed driver uses the installed copies of the classes it names. If one of those could be
+     * hot loaded, the robot would run its old and its new code side by side.
+     */
+    @Test
+    public void whatAnInstalledClassUsesStaysInstalledToo() throws Exception {
+        String hook = "package org.firstinspires.ftc.ftccommon.external; public @interface OnCreate { }";
+        String chain = "package " + TEAM + "; @com.qualcomm.robotcore.hardware.configuration.annotations.DeviceProperties public class Lamp { Color c; }";
+        String color = "package " + TEAM + "; public class Color { Shade s; }", shade = "package " + TEAM + "; class Shade { int v = 1; }";
+        String start = "package " + TEAM + "; public class Start { @org.firstinspires.ftc.ftccommon.external.OnCreate public static void go() { new Helper(); } }";
+        String helper = "package " + TEAM + "; class Helper { int v = 1; }";
+        String[] all = {hook, chain, color, shade, start, helper, "package " + TEAM + "; class Colors { Lamp l; int v = 1; }", drive(1), DRIVER_MARK};
+        assertEquals("[Color, Helper, Lamp, Shade, Start]", Pack.installedClasses(Collections.singleton(compile(all)), TEAM).toString().replace(TEAM + ".", ""));
+
+        String before = Pack.fingerprint(Collections.emptyList(), Collections.singleton(compile(all)), TEAM);
+        all[6] = all[6].replace("v = 1", "v = 2");
+        assertEquals("a class that only uses a driver is free to change", before, Pack.fingerprint(Collections.emptyList(), Collections.singleton(compile(all)), TEAM));
+        for (int i : new int[]{3, 5}) {
+            String[] edited = all.clone();
+            edited[i] = edited[i].replace("v = 1", "v = 2");
+            assertNotEquals(edited[i], before, Pack.fingerprint(Collections.emptyList(), Collections.singleton(compile(edited)), TEAM));
+        }
+    }
+
+    /** On the robot, installed and sent classes are not in one package, even if their names say so. */
+    @Test
+    public void whatNeedsThePackageOfAnInstalledClassStaysInstalledToo() throws Exception {
+        String p = "package " + TEAM + "; ";
+        Path classes = compile(DRIVER_MARK, p + "@com.qualcomm.robotcore.hardware.configuration.annotations.DeviceProperties public class Lamp { Color c; Base b; Hidden h; }",
+                p + "public class Color { static int dim = 1; public static int bright = 2; protected static int warm = 3; }",
+                p + "public class Base { void step() { } public void go() { } protected void end() { } }", "package " + TEAM + "; class Hidden { public static int x; }",
+                p + "public class ReadsField { int v = Color.dim; }", p + "public class ReadsProtected { int v = Color.warm; }",
+                p + "public class Replaces extends Base { void step() { } }", p + "public class UsesHidden { int v = Hidden.x; }",
+                p + "public class UsesThat { ReadsField r; int v = r.v; }",
+                p + "public class Free extends Base { public void go() { end(); } int v = Color.bright; }", p + "public class UsesOnlyIt { ReadsField r; }");
+        assertEquals("[Base, Color, Hidden, Lamp, ReadsField, ReadsProtected, Replaces, UsesHidden, UsesThat]",
+                Pack.installedClasses(Collections.singleton(classes), TEAM).toString().replace(TEAM + ".", ""));
+    }
+
+    /** D8 puts shared helpers in one of the classes it gets. The robot would look for them in the installed app. */
+    @Test
+    public void installedClassesAreNotSent() throws Exception {
+        Assume.assumeTrue("no D8 given", System.getProperty("d8.jar") != null);
+        String list = " { public Object v = java.util.Objects.requireNonNullElse(null, 1); }", p = "package " + TEAM + "; ";
+        Path src = tmp.newFolder().toPath(), out = tmp.newFolder().toPath();
+        List<String> args = new ArrayList<>(Arrays.asList("--release", "11", "-d", out.toString()));
+        String[][] files = {{"DeviceProperties", DRIVER_MARK}, {"ADriver", p + "@com.qualcomm.robotcore.hardware.configuration.annotations.DeviceProperties public class ADriver" + list},
+                {"ZOp", p + "public class ZOp" + list}};
+        for (String[] f : files) {
+            Files.write(src.resolve(f[0] + ".java"), f[1].getBytes("UTF-8"));
+            args.add(src.resolve(f[0] + ".java").toString());
+        }
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, args.toArray(new String[0])));
+        Path jar = tmp.newFile("code.jar").toPath();
+        Files.write(jar, pack(out, tmp.newFolder().toPath()));
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(jar.toFile())) {
+            String dex = new String(z.getInputStream(z.getEntry("classes.dex")).readAllBytes(), "ISO-8859-1");
+            assertTrue(dex.contains("/ZOp$$ExternalSynthetic"));
+            assertFalse("a helper from the installed class", dex.contains("/ADriver"));
+        }
+    }
+
     /** Kotlin lists the files with top-level code here. Adding one must not ask for a full install. */
     @Test
     public void aNewKotlinFileDoesNotForceAFullInstall() throws Exception {

@@ -6,10 +6,11 @@ For what `./gradlew kload` printed, see [What each message means](messages.md). 
 
 ## My change doesn't show on the robot
 
-- Did it say `Running on the robot`? If not, [read the message](messages.md).
+- Run `./gradlew kloadStatus`. It [says which files](messages.md#what-kloadstatus-says) are not on the robot yet.
+- Did it say `KLOAD: SUCCESS`? If not, [read the message](messages.md).
 - Was the change outside team code? A library or asset needs a full install.
-- Was an OpMode running? Stop it, then Init again.
-- Is it in an `@OnCreate`, `@OnCreateEventLoop` or `@OpModeRegistrar` method? Those keep running from the last full install.
+- Was an OpMode running? The push was refused. Stop the OpMode and push again.
+- Is it in a hardware driver, a class with a method such as `@OnCreate`, or a team class one of those uses? K Load refuses those. Do a normal install.
 
 ## The build says "K Load and Sloth both swap team code"
 
@@ -35,9 +36,9 @@ Check `gradle.properties` for `org.gradle.configuration-cache` and turn it off.
 
 Your Java is too new for your project's Gradle. Point `JAVA_HOME` at JDK 17.
 
-## Deploys are off, or waiting code never starts
+## Deploys are off, or stored code never starts
 
-Restart the robot. If the robot's storage can write files but not delete them, code can wait forever. This is a known weak spot.
+Restart the robot. If the robot's storage can write files but not delete them, stored code may never start. This is a known weak spot.
 
 ---
 

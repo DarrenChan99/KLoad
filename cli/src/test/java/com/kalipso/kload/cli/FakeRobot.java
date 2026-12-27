@@ -24,8 +24,17 @@ public final class FakeRobot implements Host, AutoCloseable {
     private final String libs;
     volatile boolean opMode = false;
     volatile boolean codeThrows = false;
+    volatile byte[] installed;
+    /** If set, Android does not start the app again after a restart until this file exists. */
+    volatile Path downUntil;
     volatile String loaded = "nothing";
+    /** Ends this life of the app at once, as on a robot: nothing after it runs. */
+    static final class Restart extends Error {
+        private static final long serialVersionUID = 1L;
+    }
+
     private Engine engine;
+    private Watch watch;
     private Journal journal;
     private Thread thread;
     private volatile boolean stop;
@@ -40,24 +49,40 @@ public final class FakeRobot implements Host, AutoCloseable {
     FakeRobot start() throws Exception {
         stop = false;
         journal = new Journal(shared.toFile());
-        engine = new Engine(new DiskFs(root.resolve("private")), keys, APP, libs, this, new Engine.Limits());
-        engine.boot();
-        final Watch watch = new Watch(engine, new Desk(new DiskFs(shared), engine), 200);
-        String trouble = watch.step(opMode, System.nanoTime() / 1_000_000);
-        if (trouble != null) throw new IOException(trouble);
+        app();
         thread = new Thread(() -> {
             try {
                 while (!stop) {
-                    watch.step(opMode, System.nanoTime() / 1_000_000);
+                    try {
+                        watch.step(opMode, System.nanoTime() / 1_000_000);
+                    } catch (Restart e) {
+                        while (!stop && downUntil != null && !Files.exists(downUntil)) Thread.sleep(20);
+                        if (!stop) app();
+                    }
                     Thread.sleep(20);
                 }
             } catch (InterruptedException e) {
                 // Switched off.
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
             }
         });
         thread.setDaemon(true);
         thread.start();
         return this;
+    }
+
+    /** A new life of the app. */
+    private void app() throws IOException {
+        engine = new Engine(new DiskFs(root.resolve("private")), keys, APP, libs, this);
+        engine.boot();
+        watch = new Watch(engine, new Desk(new DiskFs(shared), engine), 200);
+        try {
+            String trouble = watch.step(opMode, System.nanoTime() / 1_000_000);
+            if (trouble != null) throw new IOException(trouble);
+        } catch (Restart e) {
+            app(); // An upload was waiting.
+        }
     }
 
     @Override
@@ -75,6 +100,21 @@ public final class FakeRobot implements Host, AutoCloseable {
     @Override
     public void loadBase() {
         loaded = "base";
+    }
+
+    @Override
+    public void loadNothing(String why) {
+        loaded = "none";
+    }
+
+    @Override
+    public byte[] installedSources() {
+        return installed;
+    }
+
+    @Override
+    public void restart() {
+        throw new Restart();
     }
 
     @Override

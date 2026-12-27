@@ -127,16 +127,19 @@ public class LogTest {
                 + "12-01 10:00:01.000  100  130 I Other   : someone else's line\n"
                 + "12-01 10:00:02.000  100  100 E AndroidRuntime: FATAL EXCEPTION: main\n"
                 + "12-01 10:00:02.000  100  100 E AndroidRuntime: java.lang.Error: not about us\n"
+                + "12-01 10:00:02.500  100  100 E AndroidRuntime: FATAL EXCEPTION: Thread-9\n"
+                + "12-01 10:00:02.500  100  100 E AndroidRuntime: Process: com.qualcomm.ftcrobotcontroller, PID: 100\n"
+                + "12-01 10:00:02.500  100  100 E AndroidRuntime: java.lang.NullPointerException: in team code\n"
                 + "12-01 10:00:03.000  100  100 E AndroidRuntime: FATAL EXCEPTION: K Load\n"
                 + "12-01 10:00:03.000  100  100 E AndroidRuntime: java.lang.Error: at /home/sam/x\n").getBytes(Bytes.UTF8));
         assertEquals(0, finish(run("ok")));
         String s = log();
         has(s, "K Load " + Main.VERSION, "Java ", "Android Debug Bridge", "changed classes: 1", "done  connect", "done  push", "exit 0",
-                "done  swap and health check", "RESULT exit 0. Running on the robot: " + robot.loaded.substring(0, 12),
+                "done  restart and health check", "RESULT exit 0. Running on the robot: " + robot.loaded.substring(0, 12),
                 "| ", "received " + robot.loaded.substring(0, 12), "signature, file hashes, libraries", "loaded in", "confirmed",
-                "robot clock minus laptop clock: ", "ssid=<hidden> password: <hidden>", "FATAL EXCEPTION: K Load", "at ~/x");
+                "robot clock minus laptop clock: ", "ssid=<hidden> password: <hidden>", "FATAL EXCEPTION: K Load", "at ~/x", "NullPointerException: in team code");
         String size = Files.size(robot.root.resolve("private/bundles").resolve(robot.loaded)) + " bytes";
-        has(screen(), "sending " + size);
+        has(screen(), "[2/4] Sending " + size, "[4/4]", "KLOAD: SUCCESS", "Runs your new code, " + robot.loaded.substring(0, 12));
         has(s, "sending " + size, "are fine, " + size);
         assertFalse(s, s.contains("someone else") || s.contains("not about us"));
         // The next run copies only what is new.
@@ -152,14 +155,17 @@ public class LogTest {
     @Test
     public void refusalsAndFailuresAreInIt() throws Exception {
         assertEquals(1, finish(run("flip")));
-        has(log(), "RESULT exit 1. Your new code is not running. It was refused", "| ", "told the laptop about", "refused");
+        has(log(), "RESULT exit 1. PUSH FAILED. Your new code is not running. Robot says refused", "| ", "told the laptop about", "refused");
+        has(screen(), "KLOAD: PUSH FAILED", "Not changed by this push");
         assertEquals(4, finish(run("cut")));
         has(log(), "adb push  exit 1", "connection reset", "RESULT exit 4. The upload failed");
+        has(screen(), "KLOAD: NOT CONFIRMED", "The upload failed");
         assertEquals(4, finish(run("nobody")));
         has(log(), "ROBOT LOG MISSING: no robot was connected", "RESULT exit 4. No robot is connected");
         robot.codeThrows = true;
         assertEquals(1, finish(run("ok")));
         has(log(), "TeamCode is broken", "RESULT exit 1");
+        has(screen(), "KLOAD: PUSH FAILED", "TeamCode is broken", "Runs no team code");
     }
 
     @Test
@@ -194,7 +200,7 @@ public class LogTest {
     public void noLogFolderNeverStopsADeploy() throws Exception {
         Files.write(home.resolve(".kload/logs"), new byte[1]); // A file where the folder should be.
         assertEquals(0, finish(run("ok")));
-        assertTrue(screen(), screen().contains("no log for this run") && screen().contains("Running on the robot"));
+        assertTrue(screen(), screen().contains("no log for this run") && screen().contains("KLOAD: SUCCESS"));
         Files.delete(home.resolve(".kload/logs"));
         // And a robot whose own log can't be written.
         Files.deleteIfExists(robot.shared.resolve(Journal.NAME));

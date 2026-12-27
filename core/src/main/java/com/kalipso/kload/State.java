@@ -5,7 +5,7 @@ import java.util.Map;
 
 /**
  * What survives a power cut. One small text file, always replaced whole.
- * A bundle id, or {@link #BASE} for the code inside the installed app.
+ * A bundle id, {@link #BASE} for the code inside the installed app, or {@link #NONE}.
  */
 final class State {
     static final String BASE = "base";
@@ -15,13 +15,12 @@ final class State {
     String app = NONE;
     /** The highest build number ever accepted. Never goes down. */
     long highest = 0;
+    /** None after a failure: then no team code runs, and failedWhy says why. */
     String current = BASE;
     /** True once the current bundle has run through its health window. */
     boolean good = true;
-    /** Starts of the current bundle that have not been confirmed yet. */
+    /** Starts of the current bundle while it is on trial. */
     int tries = 0;
-    /** The last bundle that was good before the current one. */
-    String previous = BASE;
     String pending = NONE;
     String failed = NONE;
     String failedWhy = "";
@@ -33,7 +32,6 @@ final class State {
         s.current = current;
         s.good = good;
         s.tries = tries;
-        s.previous = previous;
         s.pending = pending;
         s.failed = failed;
         s.failedWhy = failedWhy;
@@ -42,7 +40,7 @@ final class State {
 
     byte[] encode() {
         String body = "app " + app + "\nhighest " + highest + "\ncurrent " + current + "\ngood " + good
-                + "\ntries " + tries + "\nprevious " + previous + "\npending " + pending
+                + "\ntries " + tries + "\npending " + pending
                 + "\nfailed " + failed + "\nwhy " + Bytes.oneLine(failedWhy) + "\n";
         return (body + "sum " + Bytes.sha256(body.getBytes(Bytes.UTF8)) + "\n").getBytes(Bytes.UTF8);
     }
@@ -65,7 +63,6 @@ final class State {
             s.current = m.get("current");
             s.good = Boolean.parseBoolean(m.get("good"));
             s.tries = Integer.parseInt(m.get("tries"));
-            s.previous = m.get("previous");
             s.pending = m.get("pending");
             s.failed = m.get("failed");
             s.failedWhy = m.get("why");

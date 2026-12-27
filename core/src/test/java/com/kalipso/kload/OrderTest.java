@@ -13,14 +13,23 @@ public class OrderTest {
 
     @Before public void first() throws Exception { start(); }
 
+    /** One look by the robot, and the app restart it may ask for. */
+    private void look() throws Exception {
+        desk.poll(false);
+        if (!rig.restartDue) return;
+        rig.boot();
+        desk = new Desk(shared, rig.engine);
+        desk.open();
+    }
+
     private void start() throws Exception {
         rig.boot();
         desk = new Desk(shared, rig.engine);
-        desk.poll(false);
+        look();
     }
 
     private void install(String apk) throws Exception {
-        rig.app = Bytes.sha256(apk.getBytes("UTF-8"));
+        rig.install(apk);
         start();
     }
 
@@ -34,7 +43,7 @@ public class OrderTest {
     private String answer(String id) throws Exception { return new String(shared.read("answers/" + id, 9999), Bytes.UTF8); }
 
     @Test public void hotThenNewInstall() throws Exception {
-        hand(rig.bundle(1, Rig.GOOD), rig.app); desk.poll(false); rig.confirm();
+        hand(rig.bundle(1, Rig.GOOD), rig.app); look(); rig.confirm();
         install("new");
         assertEquals("base", rig.loaded);
         for (int i = 0; i < 5; i++) { start(); assertEquals("base", rig.loaded); }
@@ -43,7 +52,6 @@ public class OrderTest {
     @Test public void waitingThenNewInstall() throws Exception {
         hand(rig.bundle(1, Rig.GOOD), rig.app);
         rig.engine.accept(rig.bundle(2, Rig.GOOD)); // pending
-        rig.opModeActive = true; desk.poll(true);
         install("new");
         assertEquals("base", rig.loaded);
         for (int i = 0; i < 5; i++) { start(); assertEquals("base", rig.loaded); }
@@ -51,7 +59,7 @@ public class OrderTest {
 
     @Test public void hotRightAfterInstallUsingTheOldStatus() throws Exception {
         String before = rig.app;
-        rig.app = Bytes.sha256("new".getBytes("UTF-8"));   // installed, not started yet
+        rig.install("new");   // installed, not started yet
         String id = hand(rig.bundle(1, Rig.GOOD), before); // the laptop read the old status
         start();
         assertEquals("base", rig.loaded);
@@ -60,15 +68,15 @@ public class OrderTest {
 
     @Test public void backToTheFirstApkAfterAnother() throws Exception {
         String a = rig.app;
-        hand(rig.bundle(1, Rig.GOOD), a); desk.poll(false); rig.confirm();
+        hand(rig.bundle(1, Rig.GOOD), a); look(); rig.confirm();
         install("other");
-        rig.app = a; start();
+        rig.install("back"); rig.app = a; start();
         assertEquals("base", rig.loaded);
     }
 
     /** The same APK file installed again, for example a saved match APK. */
     @Test public void sameApkInstalledAgainMustRunTheInstalledCodeOrSaySo() throws Exception {
-        hand(rig.bundle(1, Rig.GOOD), rig.app); desk.poll(false); rig.confirm();
+        hand(rig.bundle(1, Rig.GOOD), rig.app); look(); rig.confirm();
         int hot = rig.hotTells;
         start();
         assertTrue("old hot code won over a newer install and nobody was told",
@@ -76,8 +84,7 @@ public class OrderTest {
     }
 
     @Test public void sameApkWhileABundleWaitsMustRunTheInstalledCodeOrSaySo() throws Exception {
-        rig.opModeActive = true;
-        hand(rig.bundle(1, Rig.GOOD), rig.app); desk.poll(true);
+        rig.engine.accept(rig.bundle(1, Rig.GOOD));
         int hot = rig.hotTells;
         start();
         assertTrue("waiting hot code won over a newer install and nobody was told",
@@ -92,7 +99,7 @@ public class OrderTest {
             Rig r = new Rig().boot();
             r.deploy(1, Rig.GOOD); r.engine.accept(r.bundle(2, Rig.GOOD));
             r.fs.restart(SimFs.Loss.KEEP_ALL, null);
-            r.app = Bytes.sha256("new".getBytes("UTF-8"));
+            r.install("new");
             r.fs.cutAt = cut;
             try { r.boot(); } catch (SimFs.PowerCut e) { real++; }
             r.fs.restart(loss, new java.util.Random(cut));
@@ -108,7 +115,7 @@ public class OrderTest {
             Rig r = new Rig().boot();
             r.deploy(1, Rig.GOOD); r.engine.accept(r.bundle(2, Rig.GOOD));
             r.fs.restart(SimFs.Loss.KEEP_ALL, null);
-            r.app = Bytes.sha256("new".getBytes("UTF-8"));
+            r.install("new");
             r.fs.failAt = at; r.fs.failFromThereOn = f == 1;
             r.boot(); assertEquals("base", r.loaded);
             r.fs.restart(SimFs.Loss.KEEP_ALL, null); r.boot();

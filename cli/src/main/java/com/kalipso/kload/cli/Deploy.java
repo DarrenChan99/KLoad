@@ -19,6 +19,9 @@ import java.util.function.Consumer;
 public final class Deploy {
     public static final int DONE = 0, FAILED = 1, WAITING = 3, NO_ANSWER = 4;
     public static final String FOLDER = "/sdcard/FIRST/kload";
+    static final String APP = "com.qualcomm.ftcrobotcontroller";
+    /** What Android Studio does after an install. Does nothing if the app runs. */
+    private static final String START_APP = "pidof " + APP + " || am start -n " + APP + "/org.firstinspires.ftc.robotcontroller.internal.PermissionValidatorWrapper";
 
     /** Ends a deploy with an exit code and a sentence. */
     public static final class Stop extends Exception {
@@ -34,9 +37,12 @@ public final class Deploy {
     private final Adb adb;
     private final Consumer<String> say;
     private RunLog log = RunLog.off();
+    private boolean handedOver = false;
     /** How long to wait for the robot's final answer. */
-    public int answerSeconds = 45;
+    public int answerSeconds = 90;
     public int pushSeconds = 60;
+    /** Android starts the app again 1.5 s after it ends. After this long without an answer it may need help. */
+    int silentSeconds = 15;
 
     public Deploy(Adb adb, Consumer<String> say) {
         this.adb = adb;
@@ -60,6 +66,18 @@ public final class Deploy {
 
     /** Returns only if the bundle runs and passed its health window. */
     public String run(String libs, String note, Code code, PrivateKey key)
+            throws Stop, IOException, InterruptedException, GeneralSecurityException {
+        handedOver = false;
+        try {
+            return send(libs, note, code, key);
+        } catch (IOException e) {
+            if (!handedOver) throw e;
+            // The robot may have it by now, so this is not "it does not run".
+            throw new Stop(NO_ANSWER, "adb stopped working, so I can't tell which code will run. Check the robot before you drive. " + e.getMessage());
+        }
+    }
+
+    private String send(String libs, String note, Code code, PrivateKey key)
             throws Stop, IOException, InterruptedException, GeneralSecurityException {
         long step = log.start("connect");
         adb.choose();
@@ -101,17 +119,21 @@ public final class Deploy {
             Files.deleteIfExists(tmp);
         }
         step = log.start("hand over");
+        handedOver = true;
         Adb.Result move = adb.shell(10, "mv " + upload + " " + inbox + " && echo moved || echo kept");
         if (move.out.trim().endsWith("kept")) {
             throw new Stop(NO_ANSWER, "The robot could not take the upload. This code will not run, but one you sent earlier may still be waiting to start. " + move.out.trim());
         }
         // Any other reply than "moved" means the link broke. The robot may still have it, so ask.
         boolean moved = move.out.trim().endsWith("moved");
-        if (!moved) say("lost the reply, asking the robot what happened");
+        say(moved ? "restarting the robot app" : "lost the reply, asking the robot what happened");
 
         log.done("hand over", step, moved ? "" : "no clear reply");
-        step = log.start("swap and health check");
+        step = log.start("restart and health check");
         long end = System.nanoTime() + answerSeconds * 1_000_000_000L;
+        long heard = System.nanoTime();
+        Map<String, String> last = null;
+        boolean helped = false;
         String phase = "", why = "";
         // A file left by an app that has since restarted still says "waiting", with a beat that may be new
         // to us. So only changes between reads made after the deadline count, and it takes two.
@@ -122,6 +144,15 @@ public final class Deploy {
             boolean late = System.nanoTime() >= end;
             Map<String, String> a = fields(adb.shell(5, "cat " + FOLDER + "/answers/" + id));
             boolean fresh = a != null && a.get("phase") != null;
+            // An app that ended can leave an old answer behind. One that changes is from an app that lives.
+            if (fresh && !a.equals(last)) {
+                last = a;
+                heard = System.nanoTime();
+            }
+            if (!helped && System.nanoTime() - heard > silentSeconds * 1_000_000_000L) {
+                helped = true;
+                adb.shell(10, START_APP);
+            }
             if (late && fresh && a.get("beat") != null) {
                 if (beat != null && !beat.equals(a.get("beat"))) beats++;
                 beat = a.get("beat");
@@ -134,28 +165,25 @@ public final class Deploy {
             }
             switch (phase) {
                 case "confirmed":
-                    log.done("swap and health check", step, phase);
+                    log.done("restart and health check", step, phase);
                     return id;
                 case "refused":
                 case "failed":
                 case "replaced":
-                    log.done("swap and health check", step, phase);
-                    throw new Stop(FAILED, "Your new code is not running. It was " + phase + ": " + why);
+                    log.done("restart and health check", step, phase);
+                    throw new Stop(FAILED, "PUSH FAILED. Your new code is not running. Robot says " + phase + ": " + why);
                 default:
                     Thread.sleep(150);
             }
             // "Still waiting" is only worth saying if the robot said it just now. So wait a little for its next beats.
             // Even then it is old news: an app restart between reads can start the code. So the message says "last answered", never "not running".
             long over = System.nanoTime() - end;
-            boolean live = phase.equals("waiting") || phase.equals("unchecked");
+            boolean live = phase.equals("waiting");
             if (over >= 0 && (!live || alive || over >= 5_000_000_000L)) break;
         }
-        log.done("swap and health check", step, "no final answer. Last seen: " + (phase.isEmpty() ? "nothing" : phase));
+        log.done("restart and health check", step, "no final answer. Last seen: " + (phase.isEmpty() ? "nothing" : phase));
         if (alive && phase.equals("waiting")) {
-            throw new Stop(WAITING, "Treat your new code as RUNNING. The robot has it and checked it, and it was still waiting when the robot last answered. It may start when the OpMode stops or the app restarts.");
-        }
-        if (alive && phase.equals("unchecked")) {
-            throw new Stop(WAITING, "Treat your new code as RUNNING. The robot has it, and it was still waiting when the robot last answered. When the OpMode stops or the app restarts, the robot checks it, and may start it if it is good.");
+            throw new Stop(WAITING, "Treat your new code as RUNNING. The robot has it and checked it, and it was still waiting when the robot last answered. It starts when the app restarts. Restart the robot.");
         }
         if (phase.equals("trial")) {
             throw new Stop(NO_ANSWER, "Your new code started, but the robot never said it was healthy. Check the robot.");

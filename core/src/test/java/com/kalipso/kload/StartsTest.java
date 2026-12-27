@@ -11,19 +11,18 @@ public class StartsTest {
     }
     private static int count(java.util.List<String> l, String x) { return java.util.Collections.frequency(l, x); }
 
-    @Test public void confirmedCodeGetsEightUnconfirmedStartsThenTheOneBefore() throws Exception {
-        Rig r = new Rig().boot(); String a = r.deploy(1, Rig.GOOD), b = r.deploy(2, Rig.GOOD);
-        java.util.List<String> s = starts(r, 30);
-        assertEquals(8, count(s, b)); assertEquals(8, count(s, a)); assertEquals(14, count(s, "base")); assertEquals("base", s.get(29));
-        assertEquals("told at each step back", 2, r.tells);
+    /** Drivers flick power. A normal install does not give up on code either. */
+    @Test public void confirmedCodeIsNeverGivenUp() throws Exception {
+        Rig r = new Rig().boot(); r.deploy(1, Rig.GOOD); String b = r.deploy(2, Rig.GOOD);
+        assertEquals(30, count(starts(r, 30), b)); assertEquals(0, r.tells);
     }
     @Test public void trialCodeThatNeverSettlesRunsTwice() throws Exception {
-        Rig r = new Rig().boot(); r.engine.accept(r.bundle(1, Rig.GOOD)); r.engine.tick();
+        Rig r = new Rig().boot(); r.engine.accept(r.bundle(1, Rig.GOOD)); r.tick();
         assertEquals("one more after the first", 1, count(starts(r, 10), Bundle.idOf(r.bundle(1, Rig.GOOD))));
     }
     @Test public void aWaitingBundleThatKillsTheAppAtBootRunsTwice() throws Exception {
-        Rig r = new Rig().boot(); String good = r.deploy(1, Rig.GOOD); r.engine.accept(r.bundle(2, Rig.KILLS_APP));
-        java.util.List<String> s = starts(r, 6); assertEquals(2, count(s, "died")); assertEquals(good, s.get(2));
+        Rig r = new Rig().boot(); r.deploy(1, Rig.GOOD); r.engine.accept(r.bundle(2, Rig.KILLS_APP));
+        java.util.List<String> s = starts(r, 6); assertEquals(2, count(s, "died")); assertEquals(4, count(s, "none"));
     }
     @Test public void killerCodeWithStorageThatStopsWorkingNeverLoops() throws Exception {
         for (int at = 0; at < 8; at++) {

@@ -15,7 +15,7 @@ public class ResourceClassTest {
         }
         ClassLoader app = new java.net.URLClassLoader(new java.net.URL[]{installed.toURI().toURL()}, getClass().getClassLoader());
         assertNotNull(app.loadClass("org.firstinspires.ftc.teamcode.R$string"));
-        HotLoader hot = new HotLoader(jar.getPath(), "", app, new HotNames("org.firstinspires.ftc.teamcode"));
+        HotLoader hot = new HotLoader(jar.getPath(), app, new HotNames("org.firstinspires.ftc.teamcode"));
         Class<?> c = Class.forName("org.firstinspires.ftc.teamcode.ZzR", false, hot); // what KLoad.load checks
         Object it = c.getDeclaredConstructor().newInstance();
         try { c.getMethod("id").invoke(it); }

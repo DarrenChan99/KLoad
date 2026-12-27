@@ -27,6 +27,8 @@ public final class Watch {
             fresh = false;
         }
         String trouble = null;
+        // Before the shared folder, because trouble there must not leave code waiting that starts after this OpMode.
+        if (opModeActive) engine.drop();
         try {
             desk.poll(opModeActive);
         } catch (Exception e) {

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Checks the model, then breaks it thirteen ways and requires TLC to notice each time.
+# Checks the model, then breaks it twelve ways and requires TLC to notice each time.
 # Usage: formal/check.sh path/to/tla2tools.jar [full]     Without full it only runs small models.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"; JAR="$1"
 WORK="$(mktemp -d)"; trap 'rm -rf "${WORK:?}"' EXIT
 STATUS=0; UPLOADS="${UPLOADS:-4}"   # 3 is about three times faster
-SAFE="INVARIANTS OnlyCheckedCodeRuns DiskAlwaysMakesSense BrokenCodeStopsTrying NothingIsAcceptedTwice OnlyProvenCodeIsTheFallback DoneMeansItRan ConfirmedCodeSurvives NewInstallWins
-PROPERTIES CodeHoldsStillInOpModes CounterOnlyGoesUp"
+SAFE="INVARIANTS OnlyCheckedCodeRuns DiskAlwaysMakesSense BrokenCodeStopsTrying NothingIsAcceptedTwice NothingOlderStandsIn DoneMeansItRan ConfirmedCodeSurvives NewInstallWins
+PROPERTIES CodeHoldsStillInOpModes OpModesAreNeverCutShort CounterOnlyGoesUp"
 
 # run <name> <spec> <N> <cuts> <opmodes> <uploads> <full installs> <bug> <properties>
 run() {
@@ -32,7 +32,7 @@ good safety  Spec     3 2 1 "$UPLOADS" 0 none "$SAFE"
 good installs Spec     2 2 1 3 2 none "$SAFE"
 good settles FairSpec 2 2 1 3 1 none "PROPERTY ItSettles"
 CAUGHT=0; TOTAL=0
-for bug in watched-folder no-check lock-name no-file-sync no-folder-sync state-in-place delete-early no-idle-check no-counting replay trust-trial always-installed-app old-inbox; do
+for bug in watched-folder no-check lock-name no-file-sync no-folder-sync state-in-place delete-early no-idle-check no-counting replay runs-installed-app-instead old-inbox; do
   installs=0; [ "$bug" = old-inbox ] && installs=1
   TOTAL=$((TOTAL+1)); run "$bug" Spec 3 2 1 "$UPLOADS" $installs "$bug" "$SAFE"
   case "$RESULT" in caught*) CAUGHT=$((CAUGHT+1)); echo "  broken on purpose, $bug -> $RESULT";; *) echo "  MISSED $bug: $RESULT"; STATUS=1;; esac
