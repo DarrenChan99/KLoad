@@ -140,12 +140,13 @@ public final class KLoad implements Host {
                 return t;
             }
         });
-        // The SDK rebuilds its list at every robot restart and calls this while it still holds the
-        // list's lock. So the worker puts our OpModes back as soon as the SDK is finished.
+        // The SDK rebuilds its list at every robot restart and calls this while it still holds the list's
+        // lock. Ours go in when anyone first reads the list, and the worker makes sure of it.
         sdk.addInstanceOpModeRegistrar(new InstanceOpModeRegistrar() {
             @Override
             public void register(InstanceOpModeManager list) {
                 // Warnings go away when someone presses INIT. This stays until there is code to run.
+                opModes.rebuilding();
                 if (failure != null) list.register(PushFailed.META, PushFailed.because(failure));
                 worker.execute(new Runnable() {
                     @Override
