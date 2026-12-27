@@ -128,7 +128,7 @@ public final class KLoad implements Host {
         runFolder = new File(this.context.getCodeCacheDir(), "kload");
         engine = new Engine(new AndroidFs(new File(this.context.getFilesDir(), "kload")),
                 Keys.parse(asset("kload.keys")), appIdentity(this.context, apk), built[0], this);
-        addListener(new DashboardLink(this.context.getClassLoader()));
+        addListener(new DashboardLink(this.context.getClassLoader(), names));
         watch = new Watch(engine, new Desk(new AndroidFs(new File(AppUtil.FIRST_FOLDER, "kload")), engine), HEALTHY_MS);
 
         final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
