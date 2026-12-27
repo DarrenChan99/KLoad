@@ -15,6 +15,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.regex.Pattern;
 
 /** The kload command. */
@@ -192,7 +194,29 @@ public final class Main {
 
     private static String deploy(Map<String, String> o, RunLog log, Adb adb) throws Exception {
         long began = System.nanoTime(), step = log.start("compare with the installed app");
+        long[] packed = new long[1];
         Pack.checkOutside(paths(o, "classes"), need(o, "hot"));
+        // Packed while the robot is asked. If the answer is no, it is waited for and thrown away, so that the next push can reuse it.
+        FutureTask<byte[]> pack = new FutureTask<>(() -> {
+            long start = System.nanoTime();
+            byte[] code = Pack.dex(Path.of(need(o, "d8")), paths(o, "android"), paths(o, "classpath"), paths(o, "classes"),
+                    need(o, "hot"), Path.of(need(o, "cache")));
+            packed[0] = System.nanoTime() - start;
+            return code;
+        });
+        new Thread(pack, "pack").start();
+        try {
+            return deploy(o, log, adb, pack, packed, began, step);
+        } finally {
+            try {
+                pack.get();
+            } catch (ExecutionException e) {
+                // Whoever needed the code has said so.
+            }
+        }
+    }
+
+    private static String deploy(Map<String, String> o, RunLog log, Adb adb, FutureTask<byte[]> pack, long[] packed, long began, long step) throws Exception {
         String libs = fingerprint(o);
         log.done("compare with the installed app", step, "libraries " + libs);
         Deploy d = new Deploy(adb, s -> {
@@ -211,11 +235,17 @@ public final class Main {
         if (o.containsKey("wait")) d.answerSeconds = Integer.parseInt(o.get("wait"));
         Path key = o.containsKey("key") ? Path.of(o.get("key")) : KeyFile.standard();
         String id = d.run(libs, o.getOrDefault("note", ""), () -> {
-            long start = log.start("dex and pack");
-            byte[] code = Pack.dex(Path.of(need(o, "d8")), paths(o, "android"), paths(o, "classpath"), paths(o, "classes"),
-                    need(o, "hot"), Path.of(need(o, "cache")));
-            log.done("dex and pack", start, "changed classes: " + Pack.lastDexed + ", " + code.length + " bytes");
-            System.out.printf("[1/4] Packed your code in %.1f s%n", (System.nanoTime() - start) / 1e9);
+            long start = log.start("wait for the packed code");
+            byte[] code;
+            try {
+                code = pack.get();
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof IOException) throw (IOException) e.getCause();
+                if (e.getCause() instanceof RuntimeException) throw (RuntimeException) e.getCause();
+                throw new IOException(e.getCause());
+            }
+            log.done("wait for the packed code", start, "changed classes: " + Pack.lastDexed + ", " + code.length + " bytes, packed in " + packed[0] / 1_000_000 + " ms");
+            System.out.printf("[1/4] Packed your code in %.1f s%n", packed[0] / 1e9);
             Map<String, byte[]> files = new HashMap<>();
             files.put("code.jar", code);
             if (o.containsKey("sources")) files.put(Engine.SOURCES, Files.readAllBytes(Path.of(o.get("sources"))));

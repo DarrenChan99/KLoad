@@ -20,6 +20,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -51,13 +52,9 @@ public final class Pack {
      * it was packed don't count, so two laptops with the same libraries get the same answer.
      */
     public static String fingerprint(Collection<Path> libraries) throws IOException {
-        TreeSet<String> all = new TreeSet<>();
-        for (Path p : libraries) {
-            if (!Files.exists(p)) continue;
-            if (Files.isRegularFile(p)) {
-                all.add(p.toString().endsWith(".jar") ? jar(p) : Bytes.sha256(Files.readAllBytes(p)));
-                continue;
-            }
+        TreeSet<String> all = new TreeSet<>(inParallel(libraries, p -> {
+            if (!Files.exists(p)) return null;
+            if (Files.isRegularFile(p)) return p.toString().endsWith(".jar") ? jar(p) : Bytes.sha256(Files.readAllBytes(p));
             TreeMap<String, String> inside = new TreeMap<>();
             for (Path f : filesIn(p)) {
                 String name = p.relativize(f).toString().replace('\\', '/');
@@ -66,11 +63,31 @@ public final class Pack {
                 if (name.equals("kload.keys") || name.equals(".gitattributes")) continue;
                 inside.put(name, Bytes.sha256(Files.readAllBytes(f)));
             }
-            all.add(Bytes.sha256(inside.toString().getBytes(Bytes.UTF8)));
-        }
+            return Bytes.sha256(inside.toString().getBytes(Bytes.UTF8));
+        }));
         MessageDigest d = Bytes.newSha256();
         for (String s : all) d.update(s.getBytes(Bytes.UTF8));
         return Bytes.hex(d.digest());
+    }
+
+    /** What to work out for one path. Null leaves it out. */
+    private interface Work {
+        String on(Path p) throws IOException;
+    }
+
+    /** The answers in the order of the paths. Reading every library takes a second on one core. */
+    private static List<String> inParallel(Collection<Path> paths, Work work) throws IOException {
+        try {
+            return paths.parallelStream().map(p -> {
+                try {
+                    return work.on(p);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }).filter(Objects::nonNull).collect(Collectors.toList());
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
     }
 
     // The local dex cache can miss when a tool jar is repacked. Hash its bytes without
@@ -343,11 +360,11 @@ public final class Pack {
             java8 &= data.length > 7 && data[7] <= 52;
         }
         StringBuilder tools = new StringBuilder("d8 ").append(toolHash(d8Jar));
-        for (Path p : android) tools.append(" lib ").append(toolHash(p));
+        for (String hash : inParallel(android, Pack::toolHash)) tools.append(" lib ").append(hash);
         // AGP puts the team's own Kotlin output on the classpath. It changes with every edit, so it must
         // not count here, or nothing would ever be reused.
-        for (Path p : classpath) {
-            if (!classDirs.contains(p) && Files.exists(p)) tools.append(" cp ").append(fingerprint(Collections.singleton(p)));
+        for (String hash : inParallel(classpath, p -> classDirs.contains(p) || !Files.exists(p) ? null : fingerprint(Collections.singleton(p)))) {
+            tools.append(" cp ").append(hash);
         }
         for (Map.Entry<String, byte[]> c : installed.entrySet()) tools.append(" installed ").append(c.getKey()).append(' ').append(Bytes.sha256(c.getValue()));
         String setup = "setup " + Bytes.sha256(tools.toString().getBytes(Bytes.UTF8));

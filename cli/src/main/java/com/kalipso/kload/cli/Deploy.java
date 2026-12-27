@@ -22,6 +22,10 @@ public final class Deploy {
     public static final String FOLDER = "/sdcard/FIRST/kload";
     static final String APP = "com.qualcomm.ftcrobotcontroller";
     /** What Android Studio does after an install. Does nothing if the app runs. */
+    /**
+     * Android waits at least 5 s before it does what the app asked for, which is to start it again. So the laptop
+     * does it as soon as the app is gone. If the link is lost by then, Android still does.
+     */
     private static final String START_APP = "pidof " + APP + " || am start -n " + APP + "/org.firstinspires.ftc.robotcontroller.internal.PermissionValidatorWrapper";
 
     /** Ends a deploy with an exit code and a sentence. */
@@ -50,8 +54,6 @@ public final class Deploy {
     /** How long to wait for the robot's final answer. */
     public int answerSeconds = 90;
     public int pushSeconds = 60;
-    /** Android starts the app again 1.5 s after it ends. After this long without an answer it may need help. */
-    int silentSeconds = 15;
 
     public Deploy(Adb adb, Consumer<String> say) {
         this.adb = adb;
@@ -152,9 +154,7 @@ public final class Deploy {
         log.done("hand over", step, moved ? "" : "no clear reply");
         step = log.start("restart and health check");
         long end = System.nanoTime() + answerSeconds * 1_000_000_000L;
-        long heard = System.nanoTime();
         Map<String, String> last = null;
-        boolean helped = false;
         String phase = "", why = "", stopping = null;
         // A file left by an app that has since restarted still says "waiting", with a beat that may be new
         // to us. So only changes between reads made after the deadline count, and it takes two.
@@ -163,16 +163,11 @@ public final class Deploy {
         boolean alive = false; // The robot is answering now.
         while (true) {
             boolean late = System.nanoTime() >= end;
-            Map<String, String> a = fields(adb.shell(5, "cat " + FOLDER + "/answers/" + id));
+            Map<String, String> a = fields(adb.shell(10, "cat " + FOLDER + "/answers/" + id + "; c=$?; { " + START_APP + "; } >/dev/null 2>&1; exit $c"));
             boolean fresh = a != null && a.get("phase") != null;
             // An app that ended can leave an old answer behind. One that changes is from an app that lives.
             if (fresh && !a.equals(last)) {
                 last = a;
-                heard = System.nanoTime();
-            }
-            if (!helped && System.nanoTime() - heard > silentSeconds * 1_000_000_000L) {
-                helped = true;
-                adb.shell(10, START_APP);
             }
             if (late && fresh && a.get("beat") != null) {
                 if (beat != null && !beat.equals(a.get("beat"))) beats++;

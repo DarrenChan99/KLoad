@@ -30,7 +30,7 @@ The SDK takes some team classes from the installed app: hardware drivers, classe
 
 ## How new code starts
 
-The robot checks the signed bundle and stores it. If an OpMode is active, in INIT or running, it then stops it. Then it restarts its app, the same way the SDK restarts it, and Android starts it again after 1.5 s. The new code loads in that fresh app. No old thread, static value or class is left, like after a normal install. The Driver Station loses the robot app for a few seconds. How long on a real hub is not measured.
+The robot checks the signed bundle and stores it. If an OpMode is active, in INIT or running, it then stops it. Then it restarts its app, the same way the SDK restarts it, and the laptop starts it again as soon as it is gone. If the laptop has lost the robot by then, Android starts it. Android takes 5 s for that, though the SDK asks for 1.5 s. The new code loads in that fresh app. No old thread, static value or class is left, like after a normal install. The Driver Station loses the robot app for a few seconds. How long on a real hub is not measured.
 
 **Stopping the OpMode.** The robot does what STOP on the Driver Station does, so the SDK tells the hubs to stop the motors before it waits for the OpMode. An OpMode that ignores STOP makes the SDK restart the app after about 2.5 seconds, and that start runs the new code. If the OpMode is still there after 5 seconds, or a driver started another one, the push is given up first and then reported, so it never starts later. A push that is refused, for example for its signature or its libraries, never stops an OpMode. The checks come first, on a thread of the lowest priority.
 
@@ -84,7 +84,7 @@ The model checks the design, not the Java. The tests cover the Java, but tests c
 
 ## Speed
 
-The times for a whole send are from before a push restarted the robot app. It takes longer now, and we haven't timed it again.
+The times for a whole send are from before a push restarted the robot app. With the restart, one changed file took 12.3 to 12.6 s from `gradlew kload` to `STARTED` (3 runs, Mac, Android 7.1.1 emulator over USB), and 18.1 to 18.6 s before the laptop started the app itself. The FTC SDK sleeps 5 s of that at every start of the app, to wait for USB devices. A Control Hub is slower than that emulator, and we haven't timed it there.
 
 Kalipso's 396 files on a busy 4-core cloud machine, whole Gradle command, Gradle already running, pretend robot: **7.4 to 8.1 s after a one-file edit (5 runs), 6.8 s for a first send with nothing to compile**. That leaves out Wi-Fi and the hub's own work. On a real robot, the new code has loaded once the command says `[4/4] New code started`. The command then waits 10 more seconds to see that the app stays up.
 

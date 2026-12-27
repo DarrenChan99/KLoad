@@ -102,7 +102,7 @@ public class DeployTest {
         assertEquals("still there after a restart", id, robot.loaded);
     }
 
-    /** Android was asked to start the app again and did not. The laptop does it then. */
+    /** The laptop does it, because Android takes 5 s, and some time may never. */
     @Test
     public void anAppThatStaysDownIsStartedAgain() throws Exception {
         Path bin = tmp.newFolder().toPath(), started = bin.resolve("started");
@@ -113,7 +113,6 @@ public class DeployTest {
                 + "' FAKE_MODE=ok exec " + Script.ADB + " \"$@\"");
         Deploy d = new Deploy(new Adb(sh, null), said::add);
         d.answerSeconds = 10;
-        d.silentSeconds = 1;
         assertEquals(send(d), robot.loaded);
         assertTrue(new String(Files.readAllBytes(started), Bytes.UTF8).startsWith("start -n com.qualcomm.ftcrobotcontroller/"));
     }

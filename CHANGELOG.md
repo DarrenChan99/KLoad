@@ -8,6 +8,7 @@ The first public version. Tested on a laptop with a pretend robot and in an Andr
 - A push now restarts the robot app to start the new code, and no old thread, static value or class is left, like after a normal install.
 - A push stops an OpMode that is active, the way STOP on the Driver Station does, and the result says which. Before, it was refused. If the OpMode does not stop in 5 seconds, the push is given up and never starts later.
 - `./gradlew kload` ends with `KLOAD: STARTED` as soon as the robot runs the new code, about 10 s earlier than before. `-Pkload.confirm=true` waits for the health check and ends with `KLOAD: SUCCESS`.
+- A push is about 6 s faster, 12 s instead of 18 s on an emulator. The laptop starts the robot app again as soon as it is gone, because Android takes 5 s, and packs the code while it checks the libraries. Android's own start stays as the backup.
 - The first one to read the OpMode list after a start, such as FTC Dashboard, already gets the pushed OpModes.
 - The robot takes pushes and says what it runs while it is still starting, for example while it waits for its Wi-Fi.
 - A push is refused if a class outside the team's package uses one inside it, because it would run the installed copy.

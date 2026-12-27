@@ -326,8 +326,9 @@ public final class KLoad implements Host {
      */
     @Override
     public void restart() {
-        // The SDK has Android start the app again 1.5 s from now. If something keeps this process from
-        // ending, it must be gone by then, or that start goes to an app that is about to end.
+        // The laptop starts the app as soon as it is gone. If it can't, Android does: the SDK asks for that in 1.5 s,
+        // and Android makes it 5. If something keeps this process from ending, it must be gone by then, or that
+        // start goes to an app that is about to end.
         Thread hardStop = new Thread("K Load restart") {
             @Override
             public void run() {
