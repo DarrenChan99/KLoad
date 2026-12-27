@@ -2,6 +2,7 @@ package com.kalipso.kload.cli;
 
 import com.kalipso.kload.Bundle;
 import com.kalipso.kload.Desk;
+import com.kalipso.kload.Engine;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +28,8 @@ public final class Deploy {
     public static final class Stop extends Exception {
         private static final long serialVersionUID = 1L;
         public final int code;
+        /** The OpMode that the robot stopped for this push, or null. */
+        String stopped;
 
         Stop(int code, String message) {
             super(message);
@@ -38,6 +41,12 @@ public final class Deploy {
     private final Consumer<String> say;
     private RunLog log = RunLog.off();
     private boolean handedOver = false;
+    /** Wait until the new code has stayed up for its whole health window, and not only until it runs. */
+    public boolean confirm = false;
+    /** Whether the robot said that this push passed its health window. */
+    boolean confirmed;
+    /** The OpMode that the robot stopped for this push, or null. */
+    String stopped;
     /** How long to wait for the robot's final answer. */
     public int answerSeconds = 90;
     public int pushSeconds = 60;
@@ -64,12 +73,23 @@ public final class Deploy {
         Map<String, byte[]> files() throws IOException, InterruptedException;
     }
 
-    /** Returns only if the bundle runs and passed its health window. */
+    /** Names what changed since the install with this fingerprint, for a push that is refused for it. */
+    interface Changes {
+        String since(String libs) throws IOException;
+    }
+
+    Changes changes = libs -> "a library, an asset, a hardware driver or code outside the hot package";
+
+    /** Returns only if the bundle runs, and with {@link #confirm} only if it also passed its health window. */
     public String run(String libs, String note, Code code, PrivateKey key)
             throws Stop, IOException, InterruptedException, GeneralSecurityException {
-        handedOver = false;
+        handedOver = confirmed = false;
+        stopped = null;
         try {
             return send(libs, note, code, key);
+        } catch (Stop e) {
+            e.stopped = stopped;
+            throw e;
         } catch (IOException e) {
             if (!handedOver) throw e;
             // The robot may have it by now, so this is not "it does not run".
@@ -89,7 +109,8 @@ public final class Deploy {
         }
         log.done("robot check", step, "installed app " + robot.get("app") + ", highest build " + robot.get("highest") + ", running " + robot.get("running"));
         if (!libs.equals(robot.get("libs"))) {
-            throw new Stop(FAILED, "Something a hot load can't change is different from what the robot last reported for its app: a library, an asset, a hardware driver or code outside the hot package. "
+            throw new Stop(FAILED, "Something a hot load can't change is different from what the robot last reported for its app: "
+                    + changes.since(robot.getOrDefault("libs", "")) + ". "
                     + "If you just did a normal install, wait until the app is up and send again. If not, do a normal install.");
         }
         Map<String, byte[]> files = code.files();
@@ -134,7 +155,7 @@ public final class Deploy {
         long heard = System.nanoTime();
         Map<String, String> last = null;
         boolean helped = false;
-        String phase = "", why = "";
+        String phase = "", why = "", stopping = null;
         // A file left by an app that has since restarted still says "waiting", with a beat that may be new
         // to us. So only changes between reads made after the deadline count, and it takes two.
         String beat = null;
@@ -162,9 +183,17 @@ public final class Deploy {
                 phase = a.get("phase");
                 why = a.getOrDefault("why", "");
                 say(phase + (why.isEmpty() ? "" : ": " + why));
+                // The robot says it before it does it. Any later word means that it is done.
+                if (phase.equals("stopping")) stopping = why;
+                else if (!why.startsWith(Engine.GAVE_UP)) stopped = stopping;
+            }
+            if (phase.equals("trial") && !confirm) {
+                log.done("restart and health check", step, phase);
+                return id;
             }
             switch (phase) {
                 case "confirmed":
+                    confirmed = true;
                     log.done("restart and health check", step, phase);
                     return id;
                 case "refused":
@@ -187,6 +216,9 @@ public final class Deploy {
         }
         if (phase.equals("trial")) {
             throw new Stop(NO_ANSWER, "Your new code started, but the robot never said it was healthy. Check the robot.");
+        }
+        if (phase.equals("loading")) {
+            throw new Stop(NO_ANSWER, "Your new code started, but the robot is not finished starting, so its OpModes may not be listed yet. Check the robot.");
         }
         if (phase.isEmpty()) {
             // The robot moves a file away before it reads it. So if this works, the robot never had it.
