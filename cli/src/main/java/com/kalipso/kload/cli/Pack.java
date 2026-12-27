@@ -143,6 +143,71 @@ public final class Pack {
         return out;
     }
 
+    /**
+     * A class outside the hot package is always the installed one, and so is every class it uses. If one of those
+     * is hot, a push would leave its old copy running next to the new one.
+     */
+    static void checkOutside(Collection<Path> classDirs, String hotPackage) throws IOException {
+        String at = hotPackage.replace('.', '/') + "/";
+        Map<String, byte[]> hot = compiled(classDirs), outside = new TreeMap<>(hot);
+        hot.keySet().removeIf(name -> !name.startsWith(at) || !name.endsWith(".class"));
+        outside.keySet().removeIf(name -> name.startsWith(at) || !name.endsWith(".class"));
+        Set<String> stay = null;
+        for (Map.Entry<String, byte[]> c : outside.entrySet()) {
+            String text = new String(c.getValue(), StandardCharsets.ISO_8859_1);
+            if (!text.contains(at) && !text.contains(hotPackage + ".")) continue;
+            if (stay == null) stay = stay(hot);
+            for (String file : hot.keySet()) {
+                String used = outer(file);
+                if (stay.contains(used) || !names(text, used) && !names(text, used.replace('/', '.'))) continue;
+                throw new IOException(outer(c.getKey()).replace('/', '.') + " is outside " + hotPackage + " but uses " + used.replace('/', '.')
+                        + ". After a push it would go on with the old " + used.substring(used.lastIndexOf('/') + 1) + ". Move it into " + hotPackage);
+            }
+        }
+    }
+
+    /** One line for each thing that is in {@link #fingerprint(Collection, Collection, String)}: its hash, and a name for people. */
+    static List<String> items(Collection<Path> libraries, Collection<Path> classDirs, String hotPackage) throws IOException {
+        Set<String> out = new TreeSet<>();
+        for (Path p : libraries) {
+            if (!Files.exists(p)) continue;
+            if (Files.isRegularFile(p)) {
+                out.add((p.toString().endsWith(".jar") ? jar(p) : Bytes.sha256(Files.readAllBytes(p))) + " " + label(p));
+                continue;
+            }
+            for (Path f : filesIn(p)) {
+                String name = p.relativize(f).toString().replace('\\', '/');
+                if (!name.equals("kload.keys") && !name.equals(".gitattributes")) out.add(Bytes.sha256(Files.readAllBytes(f)) + " " + p.getFileName() + "/" + name);
+            }
+        }
+        Set<String> stay = new TreeSet<>(installedClasses(classDirs, hotPackage));
+        for (Map.Entry<String, byte[]> c : compiled(classDirs).entrySet()) {
+            String name = outer(c.getKey()).replace('/', '.');
+            if (c.getKey().endsWith(".kotlin_module") || name.startsWith(hotPackage + ".") && !stay.contains(name)) continue;
+            out.add(content(c.getKey(), c.getValue()) + " " + name);
+        }
+        out.add(Bytes.sha256(hotPackage.getBytes(Bytes.UTF8)) + " the hot package");
+        return new ArrayList<>(out);
+    }
+
+    /** Gradle unpacks a library into folders such as jetified-core-0.5.1/jars/classes.jar. The name is in the first one. */
+    private static String label(Path p) {
+        for (Path up = p; up != null && up.getFileName() != null; up = up.getParent()) {
+            String name = up.getFileName().toString();
+            if (!name.matches("(?i)classes\\.jar|jars|res|jni|assets|AndroidManifest\\.xml|transformed|out|full\\.jar")) return name.replaceFirst("^jetified-", "");
+        }
+        return p.toString();
+    }
+
+    /** The names of what is only in one of the two lists. */
+    static String difference(List<String> then, List<String> now) {
+        Set<String> names = new TreeSet<>();
+        for (String s : then) if (!now.contains(s)) names.add(s.substring(65));
+        for (String s : now) if (!then.contains(s)) names.add(s.substring(65));
+        if (names.isEmpty()) return "the way K Load compares it";
+        return names.stream().limit(5).collect(Collectors.joining(", ")) + (names.size() > 5 ? " and " + (names.size() - 5) + " more" : "");
+    }
+
     private static Map<String, byte[]> compiled(Collection<Path> classDirs) throws IOException {
         Map<String, byte[]> out = new TreeMap<>();
         for (Path dir : classDirs) {
@@ -206,6 +271,11 @@ public final class Pack {
             boolean child = false;
             for (ClassFile up = c; up != null; up = all.get(up.parent)) child |= up == at;
             if ((access & ClassFile.PROTECTED) == 0 || !child) return true;
+            // Outside the package, a child may read such a field only of itself, not of another object. The compiler
+            // names the other object's class then. A method can't be told from super.method() this way, so it is let through.
+            boolean itself = false;
+            for (ClassFile up = all.get(use[0]); up != null; up = all.get(up.parent)) itself |= up == c;
+            if (!use[1].contains("(") && (access & ClassFile.STATIC) == 0 && !itself) return true;
         }
         // Replacing a method without "public" or "protected" only works inside the package. Elsewhere the old one runs.
         for (Map.Entry<String, Integer> m : c.members.entrySet()) {
