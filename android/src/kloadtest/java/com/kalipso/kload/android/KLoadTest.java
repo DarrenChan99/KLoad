@@ -32,6 +32,7 @@ import org.firstinspires.ftc.robotcore.internal.opmode.OpModeMeta;
 import org.firstinspires.ftc.robotcore.internal.opmode.RegisteredOpModes;
 import org.firstinspires.ftc.robotcore.internal.system.AppUtil;
 import org.firstinspires.ftc.teamcode.HotDrive;
+import org.firstinspires.ftc.teamcode.TeamOpModes;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -73,19 +74,34 @@ public class KLoadTest {
         String key = Bytes.hex(pair.getPrivate().getEncoded());
         File first = apk("one");
 
-        // Code that was never confirmed gets two starts. So each install below comes right after a send,
-        // where only the app's identity can stop the hot code.
-        String hot = "\nrunning hot, OpMode listed, warned 1 time\n", base = "\nrunning base, OpMode not listed, warned 0 time\n";
+        String hot = "\nrunning hot, OpMode pushed, warned 1 time\n", base = "\nrunning base, OpMode installed, warned 0 time\n";
+        String none = "\nrunning none, OpMode missing, warned 0 time\n";
+        String said = "\nsaid it ran 1 time\n", silent = "\nsaid it ran 0 time\n";
+
+        // A push never changes the code of an app that is running. The next start does.
         String out = life(first, 1000, keys, key);
-        assertTrue(out, out.contains(hot));
+        assertTrue(out, out.contains(base) && out.contains(silent));
         out = life(first, 2000, keys, "");
         assertTrue("the same APK installed again\n" + out, out.contains(base));
 
-        out = life(first, 2000, keys, key);
-        assertTrue(out, out.contains(hot));
+        life(first, 2000, keys, key);
+        out = life(first, 2000, keys, "wait");
+        assertTrue(out, out.contains(hot) && out.contains(said));
         out = life(first, 2000, keys, "");
         assertTrue("an app restart keeps hot code, and says so\n" + out, out.contains(hot));
+        assertTrue("nothing new was sent, so nothing new ran\n" + out, out.contains(silent));
 
+        // A push that can't load. Before it, pushed code ran well. Neither that nor the installed code may come back.
+        life(first, 2000, keys, "broken " + key);
+        for (int start = 0; start < 2; start++) {
+            out = life(first, 2000, keys, "");
+            assertTrue(out, out.contains(none) && out.contains(silent) && out.contains("PUSH FAILED. No team code runs.") && out.contains("has no code.jar"));
+            assertTrue("it can be seen after INIT cleared the warnings\n" + out, ("\n" + out).contains("\nlisted KLOAD PUSH FAILED\n"));
+        }
+
+        life(first, 2000, keys, key);
+        out = life(first, 2000, keys, "wait");
+        assertTrue("the next push repairs it\n" + out, out.contains(hot) && out.contains(said) && !out.contains("listed KLOAD"));
         life(first, 2000, keys, key);
         out = life(apk("two"), 2000, keys, "");
         assertTrue("another APK, at the same time on the clock\n" + out, out.contains(base));
@@ -119,42 +135,90 @@ public class KLoadTest {
         }
     }
 
-    /** args: apk, install time, kload.keys line, and the private key in hex to send a bundle, or "". */
+    /** args: apk, install time, kload.keys line, and the private key in hex to send a bundle ("broken" before it: one without code), "wait" for the message that new code ran, or "". */
     public static void main(String[] a) throws Exception {
+        // The SDK's threads would keep this process alive after an error here.
+        Thread.currentThread().setUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                e.printStackTrace();
+                System.exit(1);
+            }
+        });
         OpModeListTest.giveTheSdkAnApp();
         App app = new App(a[0]);
         app.packages.lastUpdateTime = Long.parseLong(a[1]);
-        app.assets.files.put("kload.libs", LIBS + "\norg.firstinspires.ftc.teamcode\n");
+        app.assets.files.put("kload.libs", LIBS + "\norg.firstinspires.ftc.teamcode\norg.firstinspires.ftc.teamcode.TeamOpModes\n");
         app.assets.files.put("kload.keys", a[2] + "\n");
         File shared = new File(AppUtil.FIRST_FOLDER, "kload");
+        File diary = new File(shared, "log.txt");
+        int toasts = toasts(diary);
         FtcEventLoop loop = new FtcEventLoop();
         KLoad.attach(app, loop);
-        RegisteredOpModes.getInstance().registerInstanceOpModes(); // The SDK builds its list.
+        // The SDK builds its list in one go: first what registrars add, then the installed OpModes.
+        RegisteredOpModes.getInstance().lockOpModesWhile(new Runnable() {
+            @Override
+            public void run() {
+                clearTheSdksList();
+                RegisteredOpModes.getInstance().registerInstanceOpModes();
+                RegisteredOpModes.getInstance().register("HotDrive", HotDrive.class);
+            }
+        });
         long end = System.currentTimeMillis() + 20000;
         File status = new File(shared, "status");
         status.delete(); // The last life's.
         String now = await(status, end);
 
-        if (a.length > 3 && !a[3].isEmpty()) {
-            PrivateKey key = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(Bytes.unhex(a[3])));
-            byte[] raw = Bundle.sign(System.currentTimeMillis(), LIBS, "", Collections.singletonMap("code.jar", codeJar()), key);
+        if (a.length > 3 && a[3].equals("wait")) {
+            while (toasts(diary) == toasts && System.currentTimeMillis() < end) Thread.sleep(50);
+        } else if (a.length > 3 && !a[3].isEmpty()) {
+            PrivateKey key = KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(Bytes.unhex(a[3].replace("broken ", ""))));
+            byte[] raw = Bundle.sign(System.currentTimeMillis(), LIBS, "", Collections.singletonMap(a[3].startsWith("broken ") ? "nothing" : "code.jar", codeJar()), key);
             String id = Bundle.idOf(raw);
             new File(shared, "upload").mkdirs();
             File upload = new File(shared, "upload/" + id);
             Files.write(upload.toPath(), raw);
             String install = field(now, "app");
             if (!upload.renameTo(new File(shared, "inbox/" + Desk.inboxName(id, install)))) throw new AssertionError("no hand over");
-            while (!field(now = await(status, end), "running").equals(id)) Thread.sleep(50);
+            // There is no Android here to restart the app, so K Load must say so and go on with the old code.
+            while (!RobotLog.getGlobalWarningMessage().message.contains("could not restart the app")) {
+                if (System.currentTimeMillis() > end) throw new AssertionError("it never tried to restart");
+                Thread.sleep(50);
+            }
         }
         // A robot restart inside the same app life. The warning must not double.
         KLoad.attach(app, loop);
-        boolean listed = false;
-        for (OpModeMeta m : RegisteredOpModes.getInstance().getOpModes()) listed |= m.name.equals("HotDrive");
+        boolean installedOnly = false;
+        for (OpModeMeta m : RegisteredOpModes.getInstance().getOpModes()) {
+            System.out.println("listed " + m.name);
+            installedOnly |= m.name.equals("Red");
+        }
+        // The bundle has it, but kload.libs says that this class stays as installed.
+        if (installedOnly) throw new AssertionError("it ran the bundle's copy of a class that stays as installed");
+        com.qualcomm.robotcore.eventloop.opmode.OpMode drive = RegisteredOpModes.getInstance().getOpMode("HotDrive");
+        String whose = drive == null ? "missing" : drive.getClass() == HotDrive.class ? "installed" : "pushed";
         String warnings = RobotLog.getGlobalWarningMessage().message;
         System.out.println("warnings: " + warnings);
-        System.out.println("running " + (field(now, "running").equals("base") ? "base" : "hot") + ", OpMode " + (listed ? "listed" : "not listed")
+        System.out.println("running " + (field(now, "running").length() > 4 ? "hot" : field(now, "running")) + ", OpMode " + whose
                 + ", warned " + (warnings.split("hot loaded code", -1).length - 1) + " time");
+        System.out.println("said it ran " + (toasts(diary) - toasts) + " time");
         System.exit(0);
+    }
+
+    private static void clearTheSdksList() {
+        try {
+            java.lang.reflect.Field f = RegisteredOpModes.class.getDeclaredField("opModeClasses");
+            f.setAccessible(true);
+            ((java.util.Map<?, ?>) f.get(RegisteredOpModes.getInstance())).clear();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** How often the Driver Station was told that new code ran. */
+    private static int toasts(File diary) throws Exception {
+        if (!diary.isFile()) return 0;
+        return new String(Files.readAllBytes(diary.toPath()), "UTF-8").split("Driver Station: KLoad successfully ran", -1).length - 1;
     }
 
     private static String await(File status, long end) throws Exception {
@@ -174,13 +238,16 @@ public class KLoadTest {
     }
 
     private static byte[] codeJar() throws Exception {
-        String name = HotDrive.class.getName().replace('.', '/') + ".class";
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         ZipOutputStream z = new ZipOutputStream(bytes);
-        z.putNextEntry(new ZipEntry(name));
-        InputStream in = HotDrive.class.getClassLoader().getResourceAsStream(name);
-        byte[] b = new byte[4096];
-        for (int n; (n = in.read(b)) > 0; ) z.write(b, 0, n);
+        for (Class<?> c : new Class<?>[]{HotDrive.class, TeamOpModes.Red.class}) {
+            String name = c.getName().replace('.', '/') + ".class";
+            z.putNextEntry(new ZipEntry(name));
+            InputStream in = c.getClassLoader().getResourceAsStream(name);
+            byte[] b = new byte[4096];
+            for (int n; (n = in.read(b)) > 0; ) z.write(b, 0, n);
+            in.close();
+        }
         z.close();
         return bytes.toByteArray();
     }

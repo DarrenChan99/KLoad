@@ -22,18 +22,19 @@ const { chromium } = require('playwright'), shots = process.argv[2];
   const good = await version();
   await p.click('#go'); ok('the new code is what runs', await until(async () => /hello from K Load/.test(await text('shown')))); await shot('running');
 
-  await send('Add a second OpMode'); ok('waits while an OpMode runs', await said(/NOT running yet/)); ok('old code still runs', await version() === good);
-  await p.click('#go'); ok('swaps after Stop', await until(async () => await version() !== good && /Intake/.test(await text('op'))));
-  await until(async () => /Good/.test(await text('phase'))); const two = await version();
+  await send('Add a second OpMode'); ok('refused while an OpMode runs', await said(/OpMode is running/));
+  await p.click('#go'); await p.waitForTimeout(3000); ok('and it does not start later', await version() === good);
+  await send('Add a second OpMode'); ok('a send after Stop runs', await said(/running on the robot/) && await version() !== good && /Intake/.test(await text('op'))); const two = await version();
 
   await send('Forget a semicolon'); ok('a compile error is named, nothing sent', await said(/doesn't compile. Line \d+/) && await version() === two);
-  await send('Crash the whole app when it loads'); ok('crash on load goes back', await until(async () => await version() === two && /went back|not stay up/.test(await text('log')))); await idle(); ok('and the command says so', !/^Send/.test(await text('said'))); await shot('crash');
+  await send('Crash the whole app when it loads'); ok('after a crash on load no team code runs', await until(async () => await version() === 'No team code' && /not stay up/.test(await text('log')))); ok('and the command says so', await said(/PUSH FAILED/)); await shot('crash');
+  await send('Add a second OpMode'); ok('a repair works', await said(/running on the robot/)); const three = await version();
 
   await send('Say something new'); await until(async () => /sending/i.test(await text('said'))); await p.waitForTimeout(500); await p.click('#power'); await shot('power');
   ok('power cut is reported', await said(/robot|upload/i)); ok('no power shown', /No power/.test(await version()));
-  await p.click('#power'); ok('old code after a power cut', await until(async () => await version() === two));
+  await p.click('#power'); ok('old code after a power cut', await until(async () => await version() === three));
   await send('Say something new'); await until(async () => /sending/i.test(await text('said'))); await p.waitForTimeout(500); await p.click('#wifi');
-  ok('a Wi-Fi cut is reported', await said(/upload failed|contact|not say|No robot/i)); await p.click('#wifi'); ok('old code after a Wi-Fi cut', await version() === two);
+  ok('a Wi-Fi cut is reported', await said(/upload failed|contact|not say|No robot/i)); await p.click('#wifi'); ok('old code after a Wi-Fi cut', await version() === three);
 
   await send('Crash a moment after Start'); await said(/running on the robot/); await p.click('#go'); ok('an OpMode error is shown', await until(async () => /motor not found/.test(await text('phase'))));
   await p.click('#power'); await p.waitForTimeout(600); await p.click('#power'); ok('good code survives a restart', await until(async () => /^Send/.test(await version())));

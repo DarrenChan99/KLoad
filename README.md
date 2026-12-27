@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/banner-dark.png">
-    <img src="docs/img/banner-light.png" alt="KLoad. New robot code in seconds. The old code if it breaks. A little purple robot carries a box to a control hub, while a box with a green tick stays safe behind it." width="100%">
+    <img src="docs/img/banner-light.png" alt="KLoad. New robot code in seconds. A clear error if it breaks. A little purple robot carries a box to a control hub." width="100%">
   </picture>
 </p>
 
@@ -21,18 +21,14 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-KLoad sends your team's code to an FTC robot without a full install. It compiles, sends, swaps the code in, and tells you when the robot itself says it is running. If the upload is cut off, the power goes or the new code crashes the app, the robot goes back to code that worked.
+KLoad sends your team's code to an FTC robot without a full install. It compiles, sends, restarts the robot app with the new code, and tells you when the robot itself says it is running. If the new code can't start or crashes the app, the push fails loudly: the build turns red, the Driver Station shows `KLOAD PUSH FAILED`, and no team code runs. Older code never takes its place.
 
 ```bash
 ./gradlew kload
 ```
 
-<img src="docs/img/demo.webp" alt="New code is sent and confirmed. Then code that crashes the app is sent. The robot tries it twice, goes back to the code before it, and the command says so." width="100%">
-
-The real send command and the real part that decides which code runs, with a pretend robot.
-
 > [!WARNING]
-> **KLoad has never run on a real Control Hub.** Everything below was tested on a laptop. Do the [first run](docs/first-time.md) with the robot on blocks and a person beside it, not before a match, and [tell us how it went](https://github.com/DarrenChan99/KLoad/issues/new?template=first-run.yml).
+> **KLoad has never run on a real Control Hub.** Everything below was tested on a laptop, some of it in an Android emulator. Do the [workshop card](docs/workshop.md) with the robot on blocks and a person beside it, not before a match, and [tell us how it went](https://github.com/DarrenChan99/KLoad/issues/new?template=first-run.yml).
 
 ## Try to break it
 
@@ -68,7 +64,9 @@ You need your robot project (the folder with `gradlew`), Git, and internet for t
 
 4. **Commit two small files:** `TeamCode/src/main/assets/kload.keys` and the `.gitattributes` next to it.
 
-From now on, `./gradlew kload` sends your code. **Only `Running on the robot` means you know which code runs.** Treat [every other message](docs/messages.md) as "the new code may run".
+From now on, `./gradlew kload` sends your code. `./gradlew kloadStatus` says which files are not on the robot yet, and sends nothing. `./gradlew kloadFreshLogs` fetches only [logs of the running code](docs/fresh-logs.md), so nobody debugs from an old one. **Only `KLOAD: SUCCESS` means the robot runs what you sent.** After `NOT CONFIRMED`, the new code may run, so check the robot. [All messages](docs/messages.md).
+
+**Want an agent to do it?** Paste [this](docs/agent-install.md) into one in your robot project.
 
 <details>
 <summary><b>Add another laptop, or shut one out</b></summary>
@@ -81,50 +79,50 @@ From now on, `./gradlew kload` sends your code. **Only `Running on the robot` me
 <details>
 <summary><b>Moving from Sloth</b></summary>
 
-Only one of the two can be installed. [What to delete](docs/install.md#moving-from-sloth) takes four small edits. Sloth had this idea first, and KLoad shares no code with it.
+Only one of the two can be installed. [What to change](docs/install.md#moving-from-sloth) takes a few small edits. Do them before step 2. Sloth had this idea first, and KLoad shares no code with it.
 
 </details>
 
 <details>
 <summary><b>Go back to normal, or remove it</b></summary>
 
-Press Run in Android Studio: a normal install replaces hot loaded code. To remove KLoad, delete its line from `build.gradle` and the `kload.keys` file, then do a normal install. [Details](docs/remove.md).
+Press Run in Android Studio, then check that `./gradlew kloadStatus` says `Robot runs: the last normal install`. If not, change a line and press Run again. To remove KLoad, delete its line from `build.gradle` and the `kload.keys` file, then do a normal install. [Details](docs/remove.md).
 
 </details>
 
 ## How it stays safe
 
-<img src="docs/img/safe.png" alt="You run gradlew kload. The robot checks the signature. The new code runs for ten seconds on trial and then becomes the good code. If it isn't signed, was cut off, or the app dies twice, the last good code runs." width="100%">
-
 - **Signed.** The robot only runs code from a laptop on the list inside its installed app.
-- **Never mid-run.** It waits until no OpMode is running.
-- **On trial.** New code replaces the old for good only after the app stayed up for 10 seconds.
+- **Never mid-run.** While an OpMode runs, a push is refused. It never starts later by itself.
+- **Clean start.** The robot app restarts to start new code, so no old thread, static value or class is left, like after a normal install.
+- **On trial.** New code counts as good only after the app stayed up for 10 seconds. If the app crashes before that, no team code runs until you push again or do a normal install.
 - **Honest.** The command says it worked only when the robot said so, for exactly the code you sent.
 
 | What was checked, on a laptop | How |
 | --- | --- |
-| The design survives power cuts, cut-off uploads and several laptops at once | Model checked in TLA+, 50 million states |
-| The Java does the same | A power cut at every storage step, 3,864 of them, and every cut-off and flipped bit of an upload |
-| The command never says something false | The link broken at each of its first 9 calls, in 3 ways, with the answer compared to what runs |
-| The tests can fail | 22 broken versions of the Java and 13 of the model, all caught |
+| In a small model, the design survives power cuts, cut-off uploads and several laptops at once | Model checked in TLA+: 779,945 states, and 2,519,867 with a normal install in between. The much larger model has not been run since the last redesign |
+| The Java does the same | A power cut at every storage step, 4,248 of them, and every cut-off and flipped bit of an upload |
+| The command said nothing false in these tests | The link broken at each of its first 9 calls, in 3 ways, with the answer compared to what runs |
+| It works on real Android 7.1 | A real 1,377 class team app in an Android emulator: good pushes, broken code, a crash, a push during an OpMode, and 4 power cuts. Not a Control Hub, and no motors or servos |
+| The tests can fail | 34 broken versions of the Java, all caught. The broken versions of the model have not been run since the last redesign |
 
-Exact numbers, limits and how to run each one are in [the details](docs/DETAILS.md).
+Exact numbers, limits and how to run each one are in [the details](docs/DETAILS.md). [Why it works this way](docs/why.md) has the research behind it, and where it differs from common practice.
 
 ## What it can and can't send
 
 | Sent in seconds | Needs a normal install |
 | --- | --- |
-| Java and Kotlin in `org.firstinspires.ftc.teamcode`: OpModes, subsystems, constants | Libraries, assets, `res`, the manifest, `FtcRobotController`, hardware drivers |
+| Java and Kotlin in `org.firstinspires.ftc.teamcode`: OpModes, subsystems, constants | Libraries, assets, `res`, the manifest, `FtcRobotController`, hardware drivers, classes with methods the SDK calls by itself (such as `@OnCreate`), and every team class those two use |
 
-You don't have to remember this. KLoad compares fingerprints and tells you. It does not warn about methods marked `@OnCreate`, `@OnCreateEventLoop` or `@OpModeRegistrar`, which keep running from the last full install.
+You don't have to remember this. KLoad compares fingerprints, refuses, and tells you to do a normal install. [The full list](docs/DETAILS.md#what-it-reloads).
 
-**How fast?** In our last test a whole send took 3.3 seconds on a laptop with a small sample app and a pretend robot (the middle of 5 sends). Real Wi-Fi and a real hub will add time we haven't measured. After new code starts, the command waits 10 more seconds on a real robot to see that it stays up.
+**How fast?** A whole send took 3.3 seconds on a laptop with a small sample app and a pretend robot (the middle of 5 sends). That was before pushes began to restart the robot app, so it is longer now. The restart, real Wi-Fi and a real hub add time we haven't measured. After new code starts, the command waits 10 more seconds on a real robot to see that it stays up.
 
 ## What it won't protect you from
 
 - **The trial does not run your OpModes.** Code that drives wrong or throws inside an OpMode is kept.
 - Anyone who can use `adb` on the robot's Wi-Fi can still install a whole app. Change the Wi-Fi password.
-- If your code leaves a thread or listener running, each send can leave the old code in memory. In a laptop test with 5 MiB per send, 200 sends held on to about 1 GB. Restart the app now and then.
+- Each push restarts the robot app, so the Driver Station loses it for a few seconds. How long on a real hub is not measured.
 
 ## Contributing
 

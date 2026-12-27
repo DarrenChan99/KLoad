@@ -1,14 +1,14 @@
 # KLoad in detail
 
-Sends new team code to an FTC robot without a full install. If the upload dies, the power goes or the new code crashes the app, the robot goes back to code that worked.
+Sends new team code to an FTC robot without a full install. If the new code can't start or crashes the app, the push fails and no team code runs until the next push or normal install. Older code never takes its place.
 
-**Never run on a real Control Hub.** Tested on a laptop with a pretend robot. Independent checks found problems, which are fixed on a laptop, and the last review said a first try on a hub is OK on blocks with a person present.
+**Never run on a real Control Hub.** Tested on a laptop with a pretend robot and in an Android 7.1 emulator. Reviews found problems, and those were fixed and tested on a laptop only. The first try on a hub must be on blocks, with a person present. [Why it works this way](why.md).
 
 ## Use it
 
-The docs for people are in this folder: [what it can do](README.md), [install](install.md) (also how to move from Sloth), [first time on a hub](first-time.md), [messages](messages.md), [going back](remove.md) and [troubleshooting](troubleshooting.md).
+The docs for people are in this folder: [what it can do](README.md), [install](install.md) (also how to move from Sloth), [workshop card](workshop.md), [first time on a hub](first-time.md), [messages](messages.md), [going back](remove.md) and [troubleshooting](troubleshooting.md).
 
-**Never run on a real hub. Try it first on blocks, with a person present.** Treat every message that isn't "Running on the robot" as "the new code may run". The log in `kload-logs/` leaves out keys, passwords, Wi-Fi names, your name and your home folder, but has class names and error messages from your code.
+**Never run on a real hub. Try it first on blocks, with a person present.** After `NOT CONFIRMED`, treat the new code as running. The `.log` files in `kload-logs/` leave out keys, passwords, Wi-Fi names, your name and your home folder, but have class names and error messages from your code.
 
 ### A new laptop
 
@@ -26,6 +26,18 @@ Only `org.firstinspires.ftc.teamcode`. Change it with `kload.hot=your.package` i
 
 You need a full install when you change a library, an asset, a Java resource file, `res`, the manifest, anything in `FtcRobotController`, a hardware driver, or code outside that package. You don't have to remember this. K Load compares fingerprints and refuses.
 
+The SDK takes some team classes from the installed app: hardware drivers, classes with methods marked `@OnCreate`, `@OnCreateEventLoop`, `@OnCreateMenu`, `@OnDestroy`, `@WebHandlerRegistrar` or `@OpModeRegistrar`, and classes marked for Blocks, such as `@ExportToBlocks`. Those stay as installed, and so does every team class they use, and every class that uses their fields or methods without `public`. Change one and the push is refused until you do a normal install.
+
+## How new code starts
+
+While an OpMode is active, a push is refused. Otherwise the robot checks the signed bundle, stores it, and restarts its app, the same way the SDK restarts it, and Android starts it again after 1.5 s. The new code loads in that fresh app. No old thread, static value or class is left, like after a normal install. The Driver Station loses the robot app for a few seconds. How long on a real hub is not measured.
+
+If two team OpModes have the same name, the push fails, no team code runs, and the command gives the name they share. If an OpMode has the same name as one from a library, Blocks or OnBotJava, yours is listed as its name plus its class name, and the Driver Station says so.
+
+## What is on the robot
+
+`./gradlew kloadStatus` compiles, asks the robot what it runs, and lists the source files that were changed, added or deleted since. It sends no code. If the robot doesn't answer just then, or has no list of its files, it says `CAN'T TELL`. [All its messages](messages.md#what-kloadstatus-says).
+
 FTC Dashboard's `@Config` values follow the new code. Other tools can do the same with `KLoad.addListener`.
 
 ## Check it
@@ -34,57 +46,67 @@ FTC Dashboard's `@Config` values follow the new code. Other tools can do the sam
 ./check.sh
 ```
 
-About six minutes on a 10-core Mac held to 6 cores, with the `kload.gradle` part. `./check.sh --mutants` breaks the Java 22 ways, one at a time, and prints which test caught each. `./check.sh --full` adds the big model, the broken variants and the Sloth bugs. That needs `GRADLE_HOME`, set to Gradle 8.13. With 8.9, Sloth's own source does not compile.
+About six minutes on a 10-core Mac held to 6 cores, with the `kload.gradle` part. `./check.sh --mutants` breaks the Java 34 ways, one at a time, and prints which test caught each. `./check.sh --full` adds the big model, the broken variants and the Sloth bugs. That needs `GRADLE_HOME`, set to Gradle 8.13. With 8.9, Sloth's own source does not compile.
 
-With `ANDROID_HOME` and `GRADLE_HOME` set, both also build a small FTC app with `kload.gradle` and send code from it to the pretend robot. `--full` fails without them. The first run downloads the Android Gradle plugin and the SDK libraries.
+With `ANDROID_HOME` and `GRADLE_HOME` set, `./check.sh` and `./check.sh --full` also build a small FTC app with `kload.gradle` and send code from it to the pretend robot. `--full` fails without them. The first run downloads the Android Gradle plugin and the SDK libraries.
+
+Pushes began to restart the app after the big model was last run. So the model numbers here are from the smaller models in `./check.sh`. The big one from `--full` has not been run again.
 
 | Claim | How it was checked |
 | --- | --- |
-| The protocol survives power cuts, cut-off uploads, several laptops and bad bundles | **Model checked** with TLA+: 50,375,138 states with 3 bundles, 2 power cuts and 4 uploads. Only true inside those limits |
-| Confirmed code is only replaced by newer code or a full install, and a full install beats anything sent before it | Model checked: 23,193,402 states with 2 bundles, 2 power cuts, 3 uploads and 2 full installs |
-| It never gets stuck | Model checked: 5,340,104 states with 2 bundles and 1 full install |
-| The model can fail | 13 broken versions of it, all caught |
-| The Java does the same | **Tested**: 3,864 power cuts at every storage step, 4,019 runs with a second cut during recovery, random lives, every truncation and bit flip of a bundle, errors from full private and shared storage, 6 laptops at once |
-| The Java tests can fail | 22 broken versions of the Java, all caught |
-| The deploy command doesn't say false things | Tested through a stand-in adb. The link breaks at each of its first 9 calls, in 3 ways, with and without an OpMode: 81 runs. Each time the answer is compared with what the robot runs. Also with robot storage that fails at each step (176 runs) and a link that drops for a while (162 runs) |
+| The protocol survives power cuts, cut-off uploads, several laptops and bad bundles | **Model checked** with TLA+: 779,945 states with 2 bundles, 2 power cuts and 3 uploads. Only true inside those limits |
+| Confirmed code is only replaced by newer code or a full install, and a full install beats anything sent before it | Model checked: 2,519,867 states with 2 bundles, 1 power cut, 3 uploads and 1 full install |
+| It never gets stuck | Model checked: 779,945 states with 2 bundles, 2 power cuts and 3 uploads, without a full install |
+| The model can fail | 12 broken versions of it. Not run since the last redesign |
+| The Java does the same | **Tested** with 71 tests: 4,248 power cuts at every storage step, 4,653 runs with a second cut during recovery, 300 random lives, every truncation and bit flip of a bundle, errors from full private and shared storage, 6 laptops at once |
+| The Java tests can fail | 34 broken versions of the Java, all caught |
+| The deploy command doesn't say false things | Tested through a stand-in adb. The link breaks at each of its first 9 calls, in 3 ways, with and without an OpMode: 81 runs. Each time the answer is compared with what the robot runs. Also with robot storage that fails at each step (176 runs) and a link that drops for a while (162 runs). No false answer in any of them. There are 77 laptop tests |
+| `kloadStatus` doesn't call old code up to date | Tested through the stand-in adb: a robot app that is gone, a waiting push, a changed library, a push that failed, and a missing or cut-off list |
 | A normal install beats hot code, even of the same APK | The real `KLoad.java`, on SDK 11.0.0 and 12.0.0, with stand-ins for Android and the robot, on a laptop. Whether a real hub changes the install time is not tested |
 | `kload.gradle` builds, fingerprints and sends | A small FTC app made by the check, SDK 11.0.0, Android Gradle plugin 8.7.0, Gradle 8.9 and 8.13, pretend robot |
 | A broken log never breaks a load | Tested: the engine tests all run with a log that throws, and the command runs without a usable log folder on either side |
 | OpModes swap correctly | Tested on the real `RegisteredOpModes` class from SDK 11.0.0 and 12.0.0, on a laptop |
-| It builds | Kalipso's real app, SDK 11.0.0, Android Gradle plugin 8.13.2, Sloth removed |
+| It works on real Android | An Android 7.1.1 emulator with Kalipso's real app, 1,377 pushed classes, SDK 11.0.0. Good pushes ran the new code in a new process. Broken code and a crash gave `PUSH FAILED` with the reason. A push during an OpMode was refused and never started later. Of 4 power cuts, 1 kept the old code and 3 ran the new code, each time as the command said or with a failed build. No Control Hub hardware, Wi-Fi or Driver Station |
+| A push holds the same code as a normal install | Each class compared with the APK: 1,344 of 1,377 are the same, instruction by instruction. 33 differ. In the 4 looked at, the compiler wrote the same action another way |
 | Kotlin team code and the normal FTC Dashboard | A small sample on FIRST's SDK 11.0.0 project, Kotlin 2.0.21, Android Gradle plugin 8.7.0, dashboard 0.5.1. Edits were hot loaded onto the pretend robot, which doesn't load the classes. The classes were loaded separately on a laptop's Java |
 
-The model leaves out: laptops taking an upload back, lost replies, storage that gives errors, a damaged state file, a power cut in the middle of loading new code, and the limit of 8 starts for confirmed code. Only the Java tests cover those. The logs are outside it too, because they never change what the engine does.
+After the last fixes (motor stop at a crash, storage errors, `kloadFreshLogs`) only the affected tests were run again on the laptop, not the long power-cut runs. GitHub runs those at every push.
+
+The model leaves out: laptops taking an upload back, lost replies, storage that gives errors, a damaged state file, and a power cut in the middle of loading new code. Only the Java tests cover those. The logs are outside it too, because they never change what the engine does.
 
 The model checks the design, not the Java. The tests cover the Java, but tests can't prove there are no bugs.
 
 ## Speed
 
-Kalipso's 396 files on a busy 4-core cloud machine, whole Gradle command, Gradle already running, pretend robot: **7.4 to 8.1 s after a one-file edit (5 runs), 6.8 s for a first send with nothing to compile**. That leaves out Wi-Fi and the hub's own work. On a real robot, new code is usable once the command says `trial`. The command then waits 10 more seconds to see that the app stays up.
+The times for a whole send are from before a push restarted the robot app. It takes longer now, and we haven't timed it again.
+
+Kalipso's 396 files on a busy 4-core cloud machine, whole Gradle command, Gradle already running, pretend robot: **7.4 to 8.1 s after a one-file edit (5 runs), 6.8 s for a first send with nothing to compile**. That leaves out Wi-Fi and the hub's own work. On a real robot, the new code has loaded once the command says `[4/4] New code started`. The command then waits 10 more seconds to see that the app stays up.
 
 On a Mac laptop, we sent a small sample app to a pretend robot. We timed five edits before the change and five after, then took the middle time for each step. The whole send took **4.8 s before and 3.3 s after**. Turning classes into robot code took **1.60 s before and 0.88 s after**. The Mac was less busy in the second set, so we don't know how much of the gain came from the change.
 
+**The loading step on a real Control Hub** (Android 7.1.2, a real team jar with 1,363 classes, 3 runs each): **3.7 to 4.0 s with `DexClassLoader`, 0.5 s with `PathClassLoader`**, which K Load now uses. The first one makes Android compile the whole jar before it returns. We timed the same steps in a separate process, not K Load inside the robot app.
+
 ## Memory
 
-We ran the real K Load engine on desktop Java 21 with signed bundles. Each load added 5 MiB of static data. After 200 loads, memory use went from **6.9 to 7.0 MiB** when the code cleaned up after itself. When it left a thread and a listener behind each time, memory use went from **6.9 to 1,002.4 MiB**. All 200 old copies were still in memory. Neither the speed tests nor the memory test ran on a real Control Hub.
+A push ends the old robot app, so its code can't stay in memory. An older test, where 200 loads in one running app held on to about 1 GB, no longer applies.
 
 ## Not tested
 
 Everything that needs a hub:
 
 - Android's own class loader and `fsync`, and how `/sdcard` handles files that adb wrote.
-- Speed over the robot's Wi-Fi, and memory after many reloads. Old code may stay in memory until a restart.
-- The Driver Station's list after a swap.
+- Speed over the robot's Wi-Fi.
+- The restart at a push: how long the robot app is away, and that it comes back every time.
+- What the Driver Station shows during that restart, and its list of OpModes after it.
 - What the robot's log costs. It writes a few lines per send, on K Load's own thread.
 - Kotlin and FTC Dashboard on Android itself.
 
 ## Weak spots
 
-- If the robot's shared storage lets K Load write files but not delete them, waiting code never starts, though the laptop may have said it starts when the OpMode stops. Accepted, not fixed: restart the robot.
+- If the robot's shared storage lets K Load write files but not delete them, stored code never starts. Accepted, not fixed: restart the robot.
 - "Confirmed" means the app stayed up for 10 s. It doesn't mean your code is right.
 - The signature stops K Load from running code you didn't sign. Anyone who can use adb on the robot's Wi-Fi can still install a whole app. Change the Wi-Fi password.
-- It uses two protected members of the SDK's OpMode list. If a new SDK renames them, K Load turns itself off and the installed app runs.
-- Methods marked `@OnCreate`, `@OnCreateEventLoop` or `@OpModeRegistrar` in team code keep running from the last full install.
+- It uses three protected members of the SDK's OpMode list. If a new SDK renames them, K Load turns itself off, the installed app runs, and the Driver Station says so.
 - If the power goes while the robot is reading an upload, that upload is lost. Send it again.
 - Debug builds only. A release build shows "K Load is off".
 

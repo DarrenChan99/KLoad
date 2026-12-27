@@ -11,12 +11,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,8 +33,11 @@ import java.util.zip.ZipFile;
 
 /** Turns compiled classes into a dex jar, and libraries into a fingerprint. */
 public final class Pack {
-    /** Marks a hardware driver. The robot keeps the installed copy of those, see KLoad.keepDrivers. */
-    private static final String DRIVER = "Lcom/qualcomm/robotcore/hardware/configuration/annotations/DeviceProperties;";
+    /** What a class file holds if the SDK takes the class from the installed app. */
+    private static final String[] FROM_THE_APP = {"Lcom/qualcomm/robotcore/hardware/configuration/annotations/",
+        "Lcom/qualcomm/robotcore/hardware/configuration/I2cSensor;", "Lcom/qualcomm/robotcore/hardware/configuration/MotorType;",
+        "Lorg/firstinspires/ftc/ftccommon/external/On", "Lorg/firstinspires/ftc/ftccommon/external/WebHandlerRegistrar;",
+        "Lcom/qualcomm/robotcore/eventloop/opmode/OpModeRegistrar;", "Lorg/firstinspires/ftc/robotcore/external/Export"};
 
     /** How many classes the last pack could not reuse. For the tests. */
     static int lastDexed;
@@ -116,28 +120,119 @@ public final class Pack {
         TreeMap<String, String> kept = new TreeMap<>();
         kept.put("hot package", hotPackage);
         kept.put("libraries", fingerprint(libraries));
-        String prefix = hotPackage.replace('.', '/') + "/";
-        for (Path dir : classDirs) {
-            if (!Files.isDirectory(dir)) continue;
-            Set<String> drivers = new HashSet<>();
-            Map<String, byte[]> hot = new TreeMap<>();
-            for (Path f : filesIn(dir)) {
-                String name = dir.relativize(f).toString().replace('\\', '/');
-                byte[] data = Files.readAllBytes(f);
-                // Kotlin's list of files with top-level code. Only the compiler reads it.
-                if (name.endsWith(".kotlin_module")) continue;
-                if (!name.startsWith(prefix)) {
-                    kept.put(name, content(name, data));
-                } else if (name.endsWith(".class")) {
-                    hot.put(name, data);
-                    if (new String(data, StandardCharsets.ISO_8859_1).contains(DRIVER)) drivers.add(name.replaceAll("(\\$.*)?\\.class$", ""));
-                }
-            }
-            for (Map.Entry<String, byte[]> e : hot.entrySet()) {
-                if (drivers.contains(e.getKey().replaceAll("(\\$.*)?\\.class$", ""))) kept.put(e.getKey(), Bytes.sha256(e.getValue()));
-            }
+        Map<String, byte[]> hot = new TreeMap<>();
+        for (Map.Entry<String, byte[]> f : compiled(classDirs).entrySet()) {
+            // Kotlin's list of files with top-level code. Only the compiler reads it.
+            if (f.getKey().endsWith(".kotlin_module")) continue;
+            if (!f.getKey().startsWith(hotPackage.replace('.', '/') + "/")) kept.put(f.getKey(), content(f.getKey(), f.getValue()));
+            else if (f.getKey().endsWith(".class")) hot.put(f.getKey(), f.getValue());
+        }
+        Set<String> stay = stay(hot);
+        for (Map.Entry<String, byte[]> c : hot.entrySet()) {
+            if (stay.contains(outer(c.getKey()))) kept.put(c.getKey(), Bytes.sha256(c.getValue()));
         }
         return Bytes.sha256(kept.toString().getBytes(Bytes.UTF8));
+    }
+
+    /** Names of the team's classes that stay as installed. The robot must use the same list, so it is in the app. */
+    static Set<String> installedClasses(Collection<Path> classDirs, String hotPackage) throws IOException {
+        Map<String, byte[]> hot = compiled(classDirs);
+        hot.keySet().removeIf(name -> !name.startsWith(hotPackage.replace('.', '/') + "/") || !name.endsWith(".class"));
+        Set<String> out = new TreeSet<>();
+        for (String c : stay(hot)) out.add(c.replace('/', '.'));
+        return out;
+    }
+
+    private static Map<String, byte[]> compiled(Collection<Path> classDirs) throws IOException {
+        Map<String, byte[]> out = new TreeMap<>();
+        for (Path dir : classDirs) {
+            if (!Files.isDirectory(dir)) continue;
+            for (Path f : filesIn(dir)) out.put(dir.relativize(f).toString().replace('\\', '/'), Files.readAllBytes(f));
+        }
+        return out;
+    }
+
+    /**
+     * The SDK takes some classes from the installed app by their annotations: hardware drivers, and
+     * methods it calls when the app starts. Those run as installed, and so does every team class they
+     * use. With a second, newer copy of one of them the robot would run old and new code side by side.
+     * Also a class that needs to be in the same package as one of them: Android counts only classes
+     * that were loaded together as one package, and would stop the OpMode with an error.
+     */
+    private static Set<String> stay(Map<String, byte[]> hot) throws IOException {
+        Map<String, String> texts = new TreeMap<>();
+        Map<String, ClassFile> all = new HashMap<>();
+        for (Map.Entry<String, byte[]> c : hot.entrySet()) {
+            texts.merge(outer(c.getKey()), new String(c.getValue(), StandardCharsets.ISO_8859_1), (a, b) -> a + "\n" + b);
+            ClassFile f = new ClassFile(c.getValue());
+            all.put(f.name, f);
+        }
+        Set<String> out = new TreeSet<>();
+        Deque<String> todo = new ArrayDeque<>();
+        for (Map.Entry<String, String> c : texts.entrySet()) {
+            for (String mark : FROM_THE_APP) if (c.getValue().contains(mark) && out.add(c.getKey())) todo.add(c.getKey());
+        }
+        while (!todo.isEmpty()) {
+            while (!todo.isEmpty()) {
+                String text = texts.get(todo.remove());
+                for (String other : texts.keySet()) {
+                    // With dots: a name for Class.forName.
+                    if (!out.contains(other) && (names(text, other) || names(text, other.replace('/', '.')))) {
+                        out.add(other);
+                        todo.add(other);
+                    }
+                }
+            }
+            for (ClassFile c : all.values()) {
+                if (!out.contains(outer(c.name)) && needsPackage(c, all, out)) {
+                    out.add(outer(c.name));
+                    todo.add(outer(c.name));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** True if Java lets {@code c} do something with an installed class only because they share a package. */
+    private static boolean needsPackage(ClassFile c, Map<String, ClassFile> all, Set<String> installed) {
+        for (String[] use : c.uses) {
+            ClassFile at = all.get(use[0]);
+            if (at != null && installed.contains(outer(at.name)) && (at.access & ClassFile.PUBLIC) == 0) return true;
+            if (use[1] == null) continue;
+            while (at != null && !at.members.containsKey(use[1])) at = all.get(at.parent);
+            if (at == null || !installed.contains(outer(at.name))) continue;
+            int access = at.members.get(use[1]);
+            if ((access & ClassFile.PUBLIC) != 0) continue;
+            boolean child = false;
+            for (ClassFile up = c; up != null; up = all.get(up.parent)) child |= up == at;
+            if ((access & ClassFile.PROTECTED) == 0 || !child) return true;
+        }
+        // Replacing a method without "public" or "protected" only works inside the package. Elsewhere the old one runs.
+        for (Map.Entry<String, Integer> m : c.members.entrySet()) {
+            if (!m.getKey().contains("(") || m.getKey().startsWith("<") || (m.getValue() & (ClassFile.PRIVATE | ClassFile.STATIC)) != 0) continue;
+            for (ClassFile up = all.get(c.parent); up != null; up = all.get(up.parent)) {
+                Integer access = up.members.get(m.getKey());
+                if (access != null && installed.contains(outer(up.name))
+                        && (access & (ClassFile.PUBLIC | ClassFile.PROTECTED | ClassFile.PRIVATE | ClassFile.STATIC)) == 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /** True if the class file names this class, and not only one whose name begins the same. */
+    private static boolean names(String text, String name) {
+        name = new String(name.getBytes(Bytes.UTF8), StandardCharsets.ISO_8859_1);
+        for (int at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+            int end = at + name.length();
+            char next = end == text.length() ? ';' : text.charAt(end);
+            if (!(next >= 'a' && next <= 'z' || next >= 'A' && next <= 'Z' || next >= '0' && next <= '9' || next == '_' || next > 127)) return true;
+        }
+        return false;
+    }
+
+    /** a/B$C.class and a/B$C are part of a/B. */
+    private static String outer(String file) {
+        return file.replaceAll("(\\.class|\\$.*)$", "");
     }
 
     /**
@@ -155,8 +250,6 @@ public final class Pack {
                 if (name.startsWith(prefix) && name.endsWith(".class")) classes.put(name, f);
             }
         }
-        if (classes.isEmpty()) throw new IOException("no compiled classes in " + hotPackage);
-
         List<String> common = new ArrayList<>(Arrays.asList("--min-api", "24"));
         for (Path p : android) common.addAll(Arrays.asList("--lib", p.toString()));
         List<String> forDex = new ArrayList<>(common);
@@ -164,11 +257,17 @@ public final class Pack {
 
         // D8 gets these bytes, not the files, because the IDE can compile again while it starts.
         Map<String, byte[]> read = new HashMap<>();
+        for (Map.Entry<String, Path> c : classes.entrySet()) read.put(c.getKey(), Files.readAllBytes(c.getValue()));
+        // Left out, so D8 can't put a helper that other classes need into a class the robot takes from the app.
+        Set<String> stay = stay(read);
+        Map<String, byte[]> installed = new TreeMap<>(read);
+        installed.keySet().removeIf(name -> !stay.contains(outer(name)));
+        read.keySet().removeAll(installed.keySet());
+        if (read.isEmpty()) throw new IOException("no compiled classes in " + hotPackage + " that K Load can send");
         Map<String, String> now = new TreeMap<>();
         boolean java8 = true;
-        for (Map.Entry<String, Path> c : classes.entrySet()) {
-            byte[] data = Files.readAllBytes(c.getValue());
-            read.put(c.getKey(), data);
+        for (Map.Entry<String, byte[]> c : read.entrySet()) {
+            byte[] data = c.getValue();
             now.put(c.getKey(), Bytes.sha256(data));
             // From Java 11 on, the dex of one class can depend on its neighbours. Don't reuse any then.
             java8 &= data.length > 7 && data[7] <= 52;
@@ -180,6 +279,7 @@ public final class Pack {
         for (Path p : classpath) {
             if (!classDirs.contains(p) && Files.exists(p)) tools.append(" cp ").append(fingerprint(Collections.singleton(p)));
         }
+        for (Map.Entry<String, byte[]> c : installed.entrySet()) tools.append(" installed ").append(c.getKey()).append(' ').append(Bytes.sha256(c.getValue()));
         String setup = "setup " + Bytes.sha256(tools.toString().getBytes(Bytes.UTF8));
         Path index = cache.resolve("index");
         Map<String, String> old = new HashMap<>();
@@ -213,6 +313,12 @@ public final class Pack {
             if (!changed.isEmpty()) {
                 Path made = Files.createDirectories(work.resolve("out"));
                 List<String> args = new ArrayList<>(Arrays.asList("--intermediate", "--file-per-class-file", "--output", made.toString()));
+                Path stays = Files.createDirectories(work.resolve("installed"));
+                for (Map.Entry<String, byte[]> c : installed.entrySet()) {
+                    Files.createDirectories(stays.resolve(c.getKey()).getParent());
+                    Files.write(stays.resolve(c.getKey()), c.getValue());
+                }
+                args.addAll(Arrays.asList("--classpath", stays.toString()));
                 args.addAll(forDex);
                 for (String dex : changed) args.add(work.resolve("in").resolve(dex.replaceAll("dex$", "class")).toString());
                 d8(d8Jar, args, work);

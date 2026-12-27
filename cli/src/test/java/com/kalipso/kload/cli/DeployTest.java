@@ -101,6 +101,22 @@ public class DeployTest {
         assertEquals("still there after a restart", id, robot.loaded);
     }
 
+    /** Android was asked to start the app again and did not. The laptop does it then. */
+    @Test
+    public void anAppThatStaysDownIsStartedAgain() throws Exception {
+        Path bin = tmp.newFolder().toPath(), started = bin.resolve("started");
+        robot.downUntil = started;
+        Script.write(bin.resolve("pidof"), "exit 1");
+        Script.write(bin.resolve("am"), "echo \"$@\" > '" + Script.path(started) + "'");
+        String sh = Script.write(bin.resolve("adb"), "PATH='" + Script.path(bin) + "':$PATH FAKE_ROOT='" + Script.path(robot.shared)
+                + "' FAKE_MODE=ok exec " + Script.ADB + " \"$@\"");
+        Deploy d = new Deploy(new Adb(sh, null), said::add);
+        d.answerSeconds = 10;
+        d.silentSeconds = 1;
+        assertEquals(send(d), robot.loaded);
+        assertTrue(new String(Files.readAllBytes(started), Bytes.UTF8).startsWith("start -n com.qualcomm.ftcrobotcontroller/"));
+    }
+
     @Test
     public void oldAdbLineEndingsWork() throws Exception {
         assertEquals(send(deploy("crlf")), robot.loaded);
@@ -180,7 +196,7 @@ public class DeployTest {
         } catch (Deploy.Stop e) {
             said = e.getMessage();
         }
-        boolean runsNow = !r.loaded.equals("base");
+        boolean runsNow = r.loaded.length() == 64;
         if (said.contains("still waiting")) {
             assertFalse(name + ": " + said, runsNow);
             r.opMode = false;
@@ -230,35 +246,30 @@ public class DeployTest {
     }
 
     @Test
-    public void aDamagedUploadDuringAnOpModeIsNotPromisedToRun() throws Exception {
-        robot.opMode = true;
-        assertTrue(stops(Deploy.WAITING, deploy("flip")).getMessage().contains("if it is good"));
-    }
-
-    @Test
     public void noRobotOrTwoRobotsIsExplained() throws Exception {
         assertTrue(stops(Deploy.NO_ANSWER, deploy("nobody")).getMessage().contains("192.168.43.1"));
         assertTrue(stops(Deploy.NO_ANSWER, deploy("offline")).getMessage().contains("robot1 is offline"));
         assertTrue(stops(Deploy.NO_ANSWER, deploy("two")).getMessage().contains("-Pkload.serial"));
     }
 
+    /** Refused at once, and it can't start by itself when the OpMode stops. */
     @Test
-    public void aRunningOpModeGivesItsOwnAnswer() throws Exception {
+    public void aPushDuringAnOpModeIsAnError() throws Exception {
         robot.opMode = true;
-        Deploy.Stop e = stops(Deploy.WAITING, deploy("ok"));
-        assertTrue(e.getMessage().contains("still waiting"));
-        assertEquals("base", robot.loaded);
+        Deploy.Stop e = stops(Deploy.FAILED, deploy("ok"));
+        assertTrue(e.getMessage(), e.getMessage().startsWith("PUSH FAILED") && e.getMessage().contains("Stop it and push again"));
         robot.opMode = false;
-        for (int i = 0; i < 100 && robot.loaded.equals("base"); i++) Thread.sleep(20);
-        assertNotEquals("base", robot.loaded);
+        Thread.sleep(500);
+        assertEquals("base", robot.loaded);
+        assertEquals(send(deploy("ok")), robot.loaded);
     }
 
     @Test
     public void brokenCodeIsReportedWithItsReason() throws Exception {
         robot.codeThrows = true;
         Deploy.Stop e = stops(Deploy.FAILED, deploy("ok"));
-        assertTrue(e.getMessage(), e.getMessage().contains("TeamCode is broken"));
-        assertEquals("base", robot.loaded);
+        assertTrue(e.getMessage(), e.getMessage().startsWith("PUSH FAILED") && e.getMessage().contains("TeamCode is broken"));
+        assertEquals("none", robot.loaded);
     }
 
     @Test
@@ -317,7 +328,9 @@ public class DeployTest {
         for (Thread x : t) x.join();
         assertTrue("somebody won", done.contains(robot.loaded));
         assertEquals(t.length, done.size() + stopped.size());
-        for (int code : stopped) assertEquals(Deploy.FAILED, code);
+        // The robot passes on "replaced" over one restart. With three pushes in a third of a second the first laptop
+        // can miss it, and then it must say that it does not know.
+        for (int code : stopped) assertTrue("exit " + code, code == Deploy.FAILED || code == Deploy.NO_ANSWER);
     }
 
     @Test

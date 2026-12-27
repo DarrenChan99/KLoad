@@ -24,6 +24,7 @@ public final class LabRobot implements Host {
     private volatile String version = "";
     private volatile String active = "", error = "";
     private OpMode op;
+    private boolean restartDue;
 
     private LabRobot(Path root) {
         this.root = root;
@@ -43,13 +44,18 @@ public final class LabRobot implements Host {
     private void run(String app, long healthy) throws Exception {
         Files.createDirectories(root.resolve("shared"));
         Keys keys = Keys.parse(new String(Files.readAllBytes(root.resolve("kload.keys")), Bytes.UTF8));
-        Engine engine = new Engine(new DiskFs(root.resolve("private")), keys, app, LIBS, this, new Engine.Limits());
-        engine.boot();
-        Watch watch = new Watch(engine, new Desk(new DiskFs(root.resolve("shared")), engine), healthy);
+        Engine engine = null;
+        Watch watch = null;
         Thread ears = new Thread(this::listen);
         ears.setDaemon(true);
         ears.start();
         for (int n = 0; ; n++) {
+            if (engine == null || restartDue) {
+                restartDue = false;
+                engine = new Engine(new DiskFs(root.resolve("private")), keys, app, LIBS, this);
+                engine.boot();
+                watch = new Watch(engine, new Desk(new DiskFs(root.resolve("shared")), engine), healthy);
+            }
             synchronized (this) { if (op != null) turn(() -> op.loop()); }
             if (n % 4 == 0) {
                 String trouble = watch.step(!active.isEmpty(), System.nanoTime() / 1_000_000);
@@ -123,6 +129,11 @@ public final class LabRobot implements Host {
         version = "The full install";
     }
 
+    @Override public void loadNothing(String why) {
+        opModes.clear();
+        version = "No team code";
+    }
+
     private void open(Path jar) throws Exception {
         URLClassLoader loader = new URLClassLoader(new URL[] {jar.toUri().toURL()}, LabRobot.class.getClassLoader());
         Map<String, Class<?>> found = new TreeMap<>();
@@ -141,6 +152,11 @@ public final class LabRobot implements Host {
         opModes.putAll(found);
     }
 
+    /** Pretend: the engine, the desk and the team's classes are new, but the process stays. */
+    @Override public void restart() { restartDue = true; }
+
+    @Override public byte[] installedSources() { return null; }
+
     @Override public boolean whenIdle(Runnable action) {
         synchronized (this) {
             if (!active.isEmpty()) return false;
@@ -153,7 +169,7 @@ public final class LabRobot implements Host {
     @Override public void note(String m) { journal.note(m); send("note", m); }
 
     private synchronized void report(Engine e) {
-        StringBuilder b = new StringBuilder("{\"version\":" + Json.of(version) + ",\"hot\":" + !e.running().equals("base") + ",\"phase\":" + Json.of(e.phase(e.running())[0])
+        StringBuilder b = new StringBuilder("{\"version\":" + Json.of(version) + ",\"hot\":" + !e.running().equals("base") + ",\"phase\":" + Json.of(e.running().equals("none") ? "stopped" : e.phase(e.running())[0])
                 + ",\"active\":" + Json.of(active) + ",\"error\":" + Json.of(error) + ",\"opModes\":" + Json.of(opModes.keySet()) + ",\"shown\":[");
         String comma = "";
         for (Map.Entry<String, String> x : shown.entrySet()) { b.append(comma).append(Json.of(Arrays.asList(x.getKey(), x.getValue()))); comma = ","; }

@@ -73,6 +73,10 @@ public final class Adb {
         return run(seconds, "push", local, remote);
     }
 
+    Result pull(int seconds, String remote, String local) throws IOException, InterruptedException {
+        return run(seconds, "pull", remote, local);
+    }
+
     private Result run(int seconds, String... args) throws IOException, InterruptedException {
         long start = System.nanoTime();
         Result r;

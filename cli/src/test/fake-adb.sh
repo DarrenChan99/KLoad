@@ -26,7 +26,7 @@ fi
   exit 0
 }
 [ "$1" = -s ] && shift 2
-here() { printf '%s' "$1" | sed "s#/sdcard/FIRST/kload#$FAKE_ROOT#g"; }
+here() { printf '%s' "$1" | sed "s#/sdcard/FIRST/kload#$FAKE_ROOT#g;s#/sdcard/Android/data/com.qualcomm.ftcrobotcontroller/files/RobotLogs#$FAKE_ROOT/../RobotLogs#g"; }
 case "$1" in
   push)
     to="$(here "$3")"
@@ -41,12 +41,18 @@ case "$1" in
       *) cp "$2" "$to" ;;
     esac
     echo "1 file pushed" ;;
+  pull) cp "$(here "$2")" "$3" ;;
   version) echo "Android Debug Bridge version 1.0.41"; echo "Installed as $0" ;;
   shell)
     # FAKE_MODE=taken: the robot picks the upload up as soon as it is handed over, then says nothing.
     if [ "$FAKE_MODE" = taken ]; then case "$2" in "mv "*) sh -c "$(here "$2")"; rm -f "$FAKE_ROOT"/inbox/*; exit 0 ;; esac; fi
     # logcat is a file next to the shared folder, or nothing.
     case "$2" in logcat*) cat "$FAKE_ROOT/../logcat" 2>/dev/null; exit 0 ;; esac
+    case "$2" in "pidof com.qualcomm.ftcrobotcontroller")
+      # The file pids next to the shared folder has the answers in order. The last one stays.
+      p="$FAKE_ROOT/../pids"; [ -f "$p" ] || { echo 4321; exit 0; }
+      head -1 "$p"; [ "$(wc -l < "$p")" -gt 1 ] && { tail -n +2 "$p" > "$p.new"; mv "$p.new" "$p"; }
+      exit 0 ;; esac
     out="$(sh -c "$(here "$2")" 2>&1)"; code=$?
     [ "$FAKE_MODE" = crlf ] && { printf '%s\n' "$out" | sed 's/$/\r/'; exit $code; }
     [ -n "$out" ] && printf '%s\n' "$out"

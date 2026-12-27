@@ -18,6 +18,21 @@ public class DeskTest {
         desk.open();
     }
 
+    /** One look by the robot, and the app restart it may ask for. */
+    private void look() throws Exception {
+        desk.poll(false);
+        if (!rig.restartDue) return;
+        rig.boot();
+        desk = new Desk(shared, rig.engine);
+        desk.open();
+    }
+
+    private void start() throws Exception {
+        rig.boot();
+        desk = new Desk(shared, rig.engine);
+        desk.open();
+    }
+
     private String hand(byte[] raw) throws Exception {
         return hand(raw, Bundle.idOf(raw));
     }
@@ -38,7 +53,7 @@ public class DeskTest {
     public void aCutOffUploadIsNeverRead() throws Exception {
         byte[] raw = rig.bundle(1, Rig.GOOD);
         shared.write("upload/" + Bundle.idOf(raw), Arrays.copyOf(raw, 50));
-        desk.poll(false);
+        look();
         assertEquals("base", rig.loaded);
         assertEquals(1, shared.list("upload").size());
         assertTrue(shared.list("answers").isEmpty());
@@ -51,7 +66,7 @@ public class DeskTest {
     @Test
     public void aCutOffUploadNeverStopsTheNextStarts() throws Exception {
         String good = hand(rig.bundle(1, Rig.GOOD));
-        desk.poll(false);
+        look();
         rig.confirm();
         byte[] next = rig.bundle(2, Rig.GOOD);
         for (int size = 0; size < next.length; size += 7) {
@@ -62,33 +77,132 @@ public class DeskTest {
             rig.confirm();
             desk = new Desk(shared, rig.engine);
             desk.open();
-            desk.poll(false);
+            look();
             assertEquals(good, rig.engine.running());
             assertEquals(good, rig.loaded);
         }
         hand(next);
-        desk.poll(false);
+        look();
         assertEquals("a complete upload then works", Bundle.idOf(next), rig.loaded);
+    }
+
+    /** A hub that still remembers a replaced file's old size would cut off a longer one. */
+    @Test
+    public void everyAnswerAndStatusHasTheSameSize() throws Exception {
+        assertEquals(Desk.SIZE, shared.read("status", 9999).length);
+        String id = hand(rig.bundle(1, Rig.GOOD));
+        desk.poll(true);
+        assertEquals(Desk.SIZE, shared.read("answers/" + id, 9999).length);
+        look();
+        assertEquals(Desk.SIZE, shared.read("answers/" + id, 9999).length);
+        assertEquals(Desk.SIZE, shared.read("status", 9999).length);
+        // The longest reason there can be: 300 characters of 3 bytes.
+        char[] why = new char[400];
+        Arrays.fill(why, '\u20ac');
+        String hash = rig.app, longest = "loader 2\nlibs " + hash + "\napp " + hash + "\nhighest " + Long.MAX_VALUE + "\nrunning " + hash + "\nphase confirmed\npending "
+                + hash + "\nfailed " + hash + "\nwhy " + Bytes.oneLine(new String(why)) + "\nend\n";
+        assertTrue(longest.getBytes(Bytes.UTF8).length + 5 <= Desk.SIZE);
+    }
+
+    /** A push is refused at once while an OpMode runs, and can't come back when it stops. */
+    @Test
+    public void aPushDuringAnOpModeIsRefusedForGood() throws Exception {
+        rig.opModeActive = true;
+        String id = hand(rig.bundle(1, Rig.GOOD));
+        desk.poll(true);
+        assertTrue(answer(id), answer(id).startsWith("phase refused\nwhy an OpMode is running. Stop it"));
+        rig.opModeActive = false;
+        for (int i = 0; i < 3; i++) look();
+        assertEquals("base", rig.loaded);
+        // The OpMode started between the look at the inbox and the restart.
+        rig.opModeActive = true;
+        String next = hand(rig.bundle(2, Rig.GOOD));
+        desk.poll(false);
+        assertTrue(answer(next), answer(next).startsWith("phase failed\nwhy an OpMode was started"));
+        rig.opModeActive = false;
+        start();
+        assertEquals("base", rig.loaded);
+    }
+
+    /** The laptop must see that other code comes next. */
+    @Test
+    public void theStatusNamesTheBundleThatStartsNext() throws Exception {
+        String before = new String(shared.read("status", 9999), Bytes.UTF8);
+        assertTrue(before, before.contains("\nrunning base\n") && before.contains("\npending none\n"));
+        String id = hand(rig.bundle(1, Rig.GOOD));
+        desk.poll(false); // Android did not restart the app.
+        String now = new String(shared.read("status", 9999), Bytes.UTF8);
+        assertTrue(now, now.contains("\nrunning base\n") && now.contains("\npending " + id + "\n"));
+    }
+
+    @Test
+    public void theStatusSaysThatNoTeamCodeRunsAndWhy() throws Exception {
+        hand(rig.bundle(1, Rig.THROWS));
+        look();
+        String now = new String(shared.read("status", 9999), Bytes.UTF8);
+        assertTrue(now, now.contains("\nrunning none\nphase stopped\n") && now.contains("team code is broken"));
+        assertTrue("no list of files that do not run", shared.list("sources").isEmpty());
+        shared.write("inbox/" + Desk.inboxName(rig.app, rig.app), new byte[9]);
+        int tells = rig.tells;
+        look();
+        assertEquals("the driver hears about a refused push too", tells + 1, rig.tells);
+    }
+
+    @Test
+    public void onlyTheListOfTheRunningCodeIsThere() throws Exception {
+        assertEquals("[" + rig.app + "]", shared.list("sources").toString());
+        hand(rig.bundle(1, Rig.GOOD));
+        look();
+        assertTrue("this bundle has no list", shared.list("sources").isEmpty());
+    }
+
+    @Test
+    public void aRestartLeavesAnUploadInProgressAloneButNotForever() throws Exception {
+        shared.write("upload/other-laptop", new byte[1]);
+        desk = new Desk(shared, rig.engine);
+        desk.open();
+        for (int i = 1; i < Desk.UPLOAD_LOOKS; i++) desk.poll(false);
+        assertEquals(1, shared.list("upload").size());
+        shared.write("upload/new", new byte[1]);
+        desk.poll(false);
+        assertEquals("only what was there at the start", "[new]", shared.list("upload").toString());
+    }
+
+    /** Another laptop pushes during the trial. The first one still waits for an answer. */
+    @Test
+    public void aPushThatIsReplacedDuringItsTrialIsStillAnswered() throws Exception {
+        String first = hand(rig.bundle(1, Rig.GOOD));
+        look();
+        hand(rig.bundle(2, Rig.GOOD));
+        look();
+        assertTrue(answer(first), answer(first).startsWith("phase replaced"));
+        rig.boot();
+        desk = new Desk(shared, rig.engine);
+        desk.open();
+        assertTrue("but not for ever", !shared.exists("answers/" + first));
+    }
+
+    /** Also during an OpMode, when the laptop wants to know most. */
+    @Test
+    public void aPingIsTakenAway() throws Exception {
+        shared.write("ping/x", new byte[1]);
+        desk.poll(true);
+        assertTrue(shared.list("ping").isEmpty());
     }
 
     @Test
     public void theAnswerFollowsTheBundle() throws Exception {
         String id = hand(rig.bundle(1, Rig.GOOD));
-        rig.opModeActive = true;
-        desk.poll(true);
-        assertTrue(answer(id).startsWith("phase unchecked"));
-        assertEquals("nothing is read while an OpMode runs", 1, shared.list("inbox").size());
-        rig.opModeActive = false;
-        desk.poll(false);
+        look();
         assertTrue(answer(id).startsWith("phase trial"));
         assertTrue(shared.list("inbox").isEmpty());
         rig.confirm();
         desk.report();
         assertTrue(answer(id).startsWith("phase confirmed"));
         String next = hand(rig.bundle(2, Rig.THROWS));
-        desk.poll(false);
+        look();
         assertTrue(answer(next).startsWith("phase failed\nwhy java.lang.NoClassDefFoundError"));
-        assertTrue("the old one is running again", answer(id).startsWith("phase confirmed"));
+        assertTrue(answer(next), answer(next).contains("No team code runs now"));
     }
 
     @Test
@@ -96,7 +210,7 @@ public class DeskTest {
         String id = hand(rig.bundle(1, Rig.KILLS_APP));
         for (int i = 0; i < 2; i++) {
             try {
-                if (i == 0) desk.poll(false);
+                if (i == 0) look();
                 else rig.boot();
             } catch (SimFs.PowerCut e) {
                 rig.fs.restart(SimFs.Loss.LOSE_ALL, null);
@@ -111,37 +225,34 @@ public class DeskTest {
     /** Found in review: an upload that waited for an OpMode used to replace a newer full install. */
     @Test
     public void anUploadFromBeforeAFullInstallNeverRuns() throws Exception {
-        rig.opModeActive = true;
         String old = hand(rig.bundle(5, Rig.GOOD));
-        desk.poll(true);
-        rig.app = Bytes.sha256(new byte[]{9});
+        rig.install("new");
         // The power may go at any point of the first start, so try the start twice as well.
         for (int starts = 0; starts < 2; starts++) rig.boot();
         desk = new Desk(shared, rig.engine);
         desk.open();
-        desk.poll(false);
+        look();
         assertEquals("base", rig.loaded);
         assertTrue(answer(old).contains("installed again"));
         String next = hand(rig.bundle(6, Rig.GOOD));
-        desk.poll(false);
+        look();
         assertEquals(next, rig.loaded);
     }
 
-    /** Found in review: a full shared folder used to turn K Load off, and the 9th start lost a good build. */
+    /** Found in review: a full shared folder used to turn K Load off, so good code was never confirmed. */
     @Test
     public void aBrokenSharedFolderNeverCostsAGoodBuild() throws Exception {
-        String good = rig.deploy(1, Rig.GOOD);
-        for (int start = 0; start < 30; start++) {
-            rig.boot();
-            SimFs full = new SimFs();
-            full.failAt = 0;
-            full.failFromThereOn = true;
-            Watch w = new Watch(rig.engine, new Desk(full, rig.engine), 1000);
-            assertTrue(w.step(false, 0).contains("deploys are off"));
-            w.step(false, 1);
-            w.step(false, 1001);
-            assertEquals("start " + start, good, rig.loaded);
-        }
+        String good = rig.engine.accept(rig.bundle(1, Rig.GOOD));
+        rig.tick();
+        assertEquals("trial", rig.engine.phase(good)[0]);
+        SimFs full = new SimFs();
+        full.failAt = 0;
+        full.failFromThereOn = true;
+        Watch broken = new Watch(rig.engine, new Desk(full, rig.engine), 1000);
+        assertTrue(broken.step(false, 0).contains("deploys are off"));
+        broken.step(false, 1);
+        broken.step(false, 1001);
+        assertEquals("confirmed", rig.engine.phase(good)[0]);
         rig.boot();
         SimFs later = new SimFs();
         later.failAt = 0;
@@ -156,6 +267,11 @@ public class DeskTest {
         Watch w = new Watch(rig.engine, desk, 1000);
         w.step(false, 0);
         String id = hand(rig.bundle(1, Rig.GOOD));
+        w.step(false, 1);
+        assertTrue(rig.restartDue);
+        rig.boot();
+        desk = new Desk(shared, rig.engine);
+        w = new Watch(rig.engine, desk, 1000);
         w.step(false, 5000);
         // Checking and loading took until 5900. That does not count as staying healthy.
         w.step(false, 5900);
@@ -175,21 +291,37 @@ public class DeskTest {
         shared.failAt = shared.ops;
         shared.failFromThereOn = true;
         try {
-            desk.poll(false);
+            look();
         } catch (java.io.IOException full) {
             // Expected.
         }
         assertTrue("it started, and the answer still says it waits", !id.equals(rig.loaded) || !shared.exists("answers/" + id));
     }
 
+    /** The robot stored a push, the shared folder broke before the restart, and the driver started an OpMode. */
+    @Test
+    public void aPushThatMissedItsRestartDoesNotStartAfterAnOpMode() throws Exception {
+        String id = rig.engine.accept(rig.bundle(1, Rig.GOOD));
+        Watch w = new Watch(rig.engine, desk, 1000);
+        shared.failAt = shared.ops;
+        shared.failFromThereOn = true;
+        assertTrue(w.step(true, 0) != null);
+        shared.failFromThereOn = false;
+        shared.failAt = Integer.MAX_VALUE;
+        w.step(false, 1);
+        assertTrue("it restarted the robot between two OpModes", !rig.restartDue);
+        assertEquals("failed", rig.engine.phase(id)[0]);
+        start();
+        assertEquals("base", rig.loaded);
+    }
+
     @Test
     public void theBeatKeepsChangingOnlyWhileTheRobotAnswers() throws Exception {
-        rig.opModeActive = true;
         String id = hand(rig.bundle(1, Rig.GOOD));
-        desk.poll(true);
+        desk.poll(false); // Android did not restart the app.
         String first = answer(id);
-        assertTrue(first, first.contains("\nbeat "));
-        for (int i = 0; i < 4; i++) desk.poll(true);
+        assertTrue(first, first.startsWith("phase waiting") && first.contains("\nbeat "));
+        for (int i = 0; i < 4; i++) desk.poll(false);
         assertTrue(!first.equals(answer(id)));
     }
 
@@ -199,8 +331,8 @@ public class DeskTest {
         desk.open();
         rig.fs.failAt = rig.fs.ops;
         rig.fs.failFromThereOn = true;
-        desk.poll(false);
-        assertEquals("base", rig.loaded);
+        look();
+        assertEquals("none", rig.loaded);
         String a = answer(Bundle.idOf(rig.bundle(1, Rig.GOOD)));
         assertTrue(a, a.startsWith("phase failed") && a.contains("After a restart it may run"));
         rig.opModeActive = true;
@@ -217,7 +349,7 @@ public class DeskTest {
         assertEquals(1, rig.hotTells);
         rig.boot();
         assertEquals(2, rig.hotTells);
-        rig.app = Bytes.sha256(new byte[]{9});
+        rig.install("new");
         rig.boot();
         assertEquals("not for the installed app", 2, rig.hotTells);
     }
@@ -227,7 +359,7 @@ public class DeskTest {
         String wrongName = hand(rig.bundle(1, Rig.GOOD), Bytes.sha256(new byte[5]));
         String junk = hand(new byte[100], Bytes.sha256(new byte[6]));
         shared.write("inbox/..kload", new byte[1]);
-        desk.poll(false);
+        look();
         assertTrue(answer(junk).startsWith("phase refused"));
         assertTrue(answer(wrongName).startsWith("phase refused"));
         assertTrue(shared.list("inbox").isEmpty());

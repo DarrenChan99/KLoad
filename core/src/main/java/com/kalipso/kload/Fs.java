@@ -14,7 +14,8 @@ public interface Fs {
     /** Reads a whole file. Throws if it is missing or longer than {@code max} bytes. */
     byte[] read(String path, long max) throws IOException;
 
-    boolean exists(String path);
+    /** False only if the file is surely missing. Throws if storage can't tell. */
+    boolean exists(String path) throws IOException;
 
     /** File names in a folder. Empty if the folder is missing. */
     List<String> list(String dir) throws IOException;

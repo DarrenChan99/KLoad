@@ -16,7 +16,7 @@ public class CrashTest {
         r.boot();
         r.deploy(1, Rig.GOOD);
         r.engine.accept(r.bundle(2, second));
-        r.engine.tick();
+        r.tick();
         r.confirm();
         // And one start on top, because starts write too.
         r.boot();
@@ -31,7 +31,8 @@ public class CrashTest {
         }
         r.boot();
         String first = r.loaded;
-        assertTrue(where, first.equals("base") || first.equals(one) || first.equals(two));
+        assertTrue(where, first.equals("base") || first.equals(one) || first.equals(two) || first.equals("none"));
+        r.checkConfirmedCodeStays(where);
         if (!r.everGood.isEmpty()) assertTrue(where + ": lost confirmed code", !first.equals("base"));
         // The machine must be usable: a newer deploy works straight away.
         try {
@@ -184,14 +185,13 @@ public class CrashTest {
                             break;
                         case 7:
                             if (random.nextInt(4) == 0) {
-                                r.app = Bytes.sha256(new byte[]{(byte) step, (byte) life});
-                                r.everGood.clear();
+                                r.install(step + " " + life);
                             }
                             r.fs.restart(SimFs.Loss.RANDOM, random);
                             r.boot();
                             break;
                         default:
-                            r.engine.tick();
+                            r.tick();
                     }
                 } catch (SimFs.PowerCut e) {
                     cuts++;
@@ -209,6 +209,7 @@ public class CrashTest {
                     }
                 }
                 assertEquals(log, r.engine.running(), r.loaded);
+                r.checkConfirmedCodeStays(log);
                 if (!r.everGood.isEmpty()) assertTrue(log + ": lost confirmed code", !r.loaded.equals("base"));
                 assertTrue(log + ": forgot build " + highestAnswered, r.engine.highest() >= highestAnswered);
                 for (String id : r.loads.keySet()) {

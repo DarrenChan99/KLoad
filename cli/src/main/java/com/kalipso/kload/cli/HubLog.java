@@ -62,7 +62,7 @@ final class HubLog {
         return false;
     }
 
-    /** K Load's own lines, and crashes that mention K Load. Nobody else's. */
+    /** K Load's own lines, and crashes of the robot app or that mention K Load. Nobody else's. */
     static List<String> ours(String logcat) {
         List<String> out = new ArrayList<>();
         List<String> crash = new ArrayList<>();
@@ -74,7 +74,7 @@ final class HubLog {
                 continue;
             }
             if (l.equals("end") || l.contains("FATAL EXCEPTION")) {
-                if (crash.stream().anyMatch(c -> c.toLowerCase().matches(".*k ?load.*"))) out.addAll(crash);
+                if (crash.stream().anyMatch(c -> c.contains("Process: " + Deploy.APP) || c.toLowerCase().matches(".*k ?load.*"))) out.addAll(crash);
                 crash.clear();
             }
             if (crashLine) crash.add(l);

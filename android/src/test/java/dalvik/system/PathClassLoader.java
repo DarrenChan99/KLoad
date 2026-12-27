@@ -6,8 +6,8 @@ import java.net.URL;
 import java.net.URLClassLoader;
 
 /** Stands in for Android's: reads ordinary classes from the jar instead of dex. */
-public class DexClassLoader extends URLClassLoader {
-    public DexClassLoader(String jar, String cache, String libs, ClassLoader parent) {
+public class PathClassLoader extends URLClassLoader {
+    public PathClassLoader(String jar, String libs, ClassLoader parent) {
         super(new URL[]{url(jar)}, parent);
     }
 
