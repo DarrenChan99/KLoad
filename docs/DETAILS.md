@@ -84,6 +84,10 @@ The model checks the design, not the Java. The tests cover the Java, but tests c
 
 ## Speed
 
+**One push to a real Control Hub took 21.5 s** (Kalipso's app, SDK 12.0.0, one changed file, Wi-Fi, 2026-12-27). Another that day took 19.9 s. The SDK slept for 8 s of it: 5 s for USB devices, and 3 s for a Wi-Fi client address that a hub never gets, because it is the access point.
+
+![Flame chart of one push. Two sleeps of the SDK take 8 of 21.5 seconds.](img/loading-time.svg)
+
 The times for a whole send are from before a push restarted the robot app. With the restart, one changed file took 12.3 to 12.6 s from `gradlew kload` to `STARTED` (3 runs, Mac, Android 7.1.1 emulator over USB), and 18.1 to 18.6 s before the laptop started the app itself. The FTC SDK sleeps 5 s of that at every start of the app, to wait for USB devices. A Control Hub is slower than that emulator, and we haven't timed it there.
 
 Kalipso's 396 files on a busy 4-core cloud machine, whole Gradle command, Gradle already running, pretend robot: **7.4 to 8.1 s after a one-file edit (5 runs), 6.8 s for a first send with nothing to compile**. That leaves out Wi-Fi and the hub's own work. On a real robot, the new code has loaded once the command says `[4/4] New code started`. The command then waits 10 more seconds to see that the app stays up.
